@@ -11,9 +11,8 @@ export const PROVIDER_BILLING_URLS: Record<string, string | null> = {
   [OCO_AI_PROVIDER_ENUM.GROQ]: 'https://console.groq.com/settings/billing',
   [OCO_AI_PROVIDER_ENUM.MISTRAL]: 'https://console.mistral.ai/billing/',
   [OCO_AI_PROVIDER_ENUM.DEEPSEEK]: 'https://platform.deepseek.com/usage',
+  [OCO_AI_PROVIDER_ENUM.MINIMAX]: 'https://platform.minimax.io/console',
   [OCO_AI_PROVIDER_ENUM.OPENROUTER]: 'https://openrouter.ai/credits',
-  [OCO_AI_PROVIDER_ENUM.ORCAROUTER]: 'https://www.orcarouter.ai',
-  [OCO_AI_PROVIDER_ENUM.AIMLAPI]: 'https://aimlapi.com/app/billing',
   [OCO_AI_PROVIDER_ENUM.AZURE]:
     'https://portal.azure.com/#view/Microsoft_Azure_CostManagement',
   [OCO_AI_PROVIDER_ENUM.OLLAMA]: null,
@@ -190,55 +189,6 @@ export function getSuggestedModels(
   return models.filter((m) => m !== failedModel).slice(0, 5);
 }
 
-export function getRecommendedModel(provider: string): string | null {
-  switch (provider.toLowerCase()) {
-    case OCO_AI_PROVIDER_ENUM.OPENAI:
-      return 'gpt-4o-mini';
-    case OCO_AI_PROVIDER_ENUM.ANTHROPIC:
-      return 'claude-sonnet-4-20250514';
-    case OCO_AI_PROVIDER_ENUM.GEMINI:
-      return 'gemini-1.5-flash';
-    case OCO_AI_PROVIDER_ENUM.GROQ:
-      return 'llama3-70b-8192';
-    case OCO_AI_PROVIDER_ENUM.MISTRAL:
-      return 'mistral-small-latest';
-    case OCO_AI_PROVIDER_ENUM.DEEPSEEK:
-      return 'deepseek-v4-flash';
-    case OCO_AI_PROVIDER_ENUM.OPENROUTER:
-      return 'openai/gpt-4o-mini';
-    case OCO_AI_PROVIDER_ENUM.ORCAROUTER:
-      return 'orcarouter/auto';
-    case OCO_AI_PROVIDER_ENUM.AIMLAPI:
-      return 'gpt-4o-mini';
-    default:
-      return null;
-  }
-}
-
-export function formatErrorWithRecovery(
-  error: Error,
-  provider: string,
-  model: string
-): string {
-  const suggestions = getSuggestedModels(provider, model);
-  const recommended = getRecommendedModel(provider);
-
-  let message = `\n${error.message}\n`;
-
-  if (suggestions.length > 0) {
-    message += '\nSuggested alternatives:\n';
-    suggestions.forEach((m, i) => {
-      const isRecommended = m === recommended;
-      message += `  ${i + 1}. ${m}${isRecommended ? ' (Recommended)' : ''}\n`;
-    });
-  }
-
-  message += '\nTo fix this, run: oco config set OCO_MODEL=<model-name>\n';
-  message += 'Or run: oco setup\n';
-
-  return message;
-}
-
 // Detect insufficient credits/quota errors from various providers
 export function isInsufficientCreditsError(error: unknown): boolean {
   if (error instanceof InsufficientCreditsError) {
@@ -256,7 +206,6 @@ export function isInsufficientCreditsError(error: unknown): boolean {
       message.includes('balance') ||
       message.includes('billing') ||
       message.includes('payment') ||
-      message.includes('exceeded') ||
       message.includes('limit reached') ||
       message.includes('no remaining')
     ) {

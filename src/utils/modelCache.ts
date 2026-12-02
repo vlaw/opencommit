@@ -6,9 +6,17 @@ import { MODEL_LIST, OCO_AI_PROVIDER_ENUM } from '../commands/config';
 const MODEL_CACHE_PATH = pathJoin(homedir(), '.opencommit-models.json');
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
+// Version 2 separates the lists by base URL. Files of other versions, such as
+// the empty object of an interrupted refresh, count as no cache.
+const CACHE_VERSION = 2;
+
+/** Model lists by provider, then by base URL ('' is the default URL). */
+type CachedModels = Record<string, Record<string, string[]>>;
+
 interface ModelCache {
+  version: typeof CACHE_VERSION;
   timestamp: number;
-  models: Record<string, string[]>;
+  models: CachedModels;
 }
 
 function readCache(): ModelCache | null {
@@ -16,16 +24,17 @@ function readCache(): ModelCache | null {
     if (!existsSync(MODEL_CACHE_PATH)) {
       return null;
     }
-    const data = readFileSync(MODEL_CACHE_PATH, 'utf8');
-    return JSON.parse(data);
+    const cache = JSON.parse(readFileSync(MODEL_CACHE_PATH, 'utf8'));
+    return cache?.version === CACHE_VERSION ? cache : null;
   } catch {
     return null;
   }
 }
 
-function writeCache(models: Record<string, string[]>): void {
+function writeCache(models: CachedModels): void {
   try {
     const cache: ModelCache = {
+      version: CACHE_VERSION,
       timestamp: Date.now(),
       models
     };
@@ -42,9 +51,6 @@ function isCacheValid(cache: ModelCache | null): boolean {
 
 interface ModelListItem {
   id: string;
-  architecture?: {
-    output_modalities?: string[];
-  };
 }
 
 interface ModelListResponse {
@@ -86,22 +92,38 @@ async function fetchModelList({
   }
 }
 
-export async function fetchOpenAIModels(apiKey: string): Promise<string[]> {
+const OPENAI_API_URL = 'https://api.openai.com/v1';
+
+// The key goes to the same URL as in requests for a message.
+const resolveBaseUrl = (baseUrl: string | undefined, defaultUrl: string) =>
+  baseUrl?.replace(/\/+$/, '') || defaultUrl;
+
+const isOpenAIChatModel = (id: string) =>
+  id.startsWith('gpt-') ||
+  id.startsWith('o1') ||
+  id.startsWith('o3') ||
+  id.startsWith('o4');
+
+/**
+ * Lists the models of the OpenAI API, or of the OpenAI-compatible API at
+ * `baseUrl`. Only the OpenAI catalog is filtered to chat models, because
+ * other APIs use their own model IDs.
+ */
+export async function fetchOpenAIModels(
+  apiKey: string,
+  baseUrl?: string
+): Promise<string[]> {
+  const apiUrl = resolveBaseUrl(baseUrl, OPENAI_API_URL);
   return fetchModelList({
-    url: 'https://api.openai.com/v1/models',
+    url: `${apiUrl}/models`,
     headers: { Authorization: `Bearer ${apiKey}` },
     fallback: MODEL_LIST.openai,
-    mapModels: (data) =>
-      (data as Required<ModelListResponse>).data
-        .map((model) => model.id)
-        .filter(
-          (id) =>
-            id.startsWith('gpt-') ||
-            id.startsWith('o1') ||
-            id.startsWith('o3') ||
-            id.startsWith('o4')
-        )
-        .sort()
+    mapModels: (data) => {
+      const ids = (data as ModelListResponse).data?.map((model) => model.id);
+      return (
+        apiUrl === OPENAI_API_URL ? ids?.filter(isOpenAIChatModel) : ids
+      )?.sort();
+    }
   });
 }
 
@@ -127,9 +149,12 @@ export async function fetchLlamaCppModels(
   });
 }
 
-export async function fetchAnthropicModels(apiKey: string): Promise<string[]> {
+export async function fetchAnthropicModels(
+  apiKey: string,
+  baseUrl?: string
+): Promise<string[]> {
   return fetchModelList({
-    url: 'https://api.anthropic.com/v1/models',
+    url: `${resolveBaseUrl(baseUrl, 'https://api.anthropic.com')}/v1/models`,
     headers: {
       'x-api-key': apiKey,
       'anthropic-version': '2023-06-01'
@@ -143,9 +168,12 @@ export async function fetchAnthropicModels(apiKey: string): Promise<string[]> {
   });
 }
 
-export async function fetchMistralModels(apiKey: string): Promise<string[]> {
+export async function fetchMistralModels(
+  apiKey: string,
+  baseUrl?: string
+): Promise<string[]> {
   return fetchModelList({
-    url: 'https://api.mistral.ai/v1/models',
+    url: `${resolveBaseUrl(baseUrl, 'https://api.mistral.ai')}/v1/models`,
     headers: { Authorization: `Bearer ${apiKey}` },
     fallback: MODEL_LIST.mistral,
     mapModels: (data) =>
@@ -177,9 +205,12 @@ export async function fetchOpenRouterModels(apiKey: string): Promise<string[]> {
   });
 }
 
-export async function fetchDeepSeekModels(apiKey: string): Promise<string[]> {
+export async function fetchDeepSeekModels(
+  apiKey: string,
+  baseUrl?: string
+): Promise<string[]> {
   return fetchModelList({
-    url: 'https://api.deepseek.com/v1/models',
+    url: `${resolveBaseUrl(baseUrl, 'https://api.deepseek.com/v1')}/models`,
     headers: { Authorization: `Bearer ${apiKey}` },
     fallback: MODEL_LIST.deepseek,
     mapModels: (data) =>
@@ -187,22 +218,16 @@ export async function fetchDeepSeekModels(apiKey: string): Promise<string[]> {
   });
 }
 
-export async function fetchOrcaRouterModels(apiKey: string): Promise<string[]> {
+export async function fetchMiniMaxModels(
+  apiKey: string,
+  baseUrl?: string
+): Promise<string[]> {
   return fetchModelList({
-    url: 'https://api.orcarouter.ai/v1/models',
+    url: `${resolveBaseUrl(baseUrl, 'https://api.minimax.io/v1')}/models`,
     headers: { Authorization: `Bearer ${apiKey}` },
-    fallback: MODEL_LIST.orcarouter,
+    fallback: MODEL_LIST.minimax,
     mapModels: (data) =>
-      (data as ModelListResponse).data
-        // The catalog also contains image, audio, and video generators. Keep
-        // text-output models plus entries whose older metadata omits the
-        // modality field, while preserving provider-prefixed chat model IDs.
-        ?.filter((model) => {
-          const outputModalities = model.architecture?.output_modalities;
-          return !outputModalities || outputModalities.includes('text');
-        })
-        ?.map((model) => model.id)
-        .sort()
+      (data as ModelListResponse).data?.map((model) => model.id).sort()
   });
 }
 
@@ -213,10 +238,12 @@ export async function fetchModelsForProvider(
   forceRefresh: boolean = false
 ): Promise<string[]> {
   const cache = readCache();
+  const providerCache = cache?.models[provider];
+  const cacheKey = baseUrl ?? '';
 
   // Return cached models if valid (unless force refresh)
-  if (!forceRefresh && isCacheValid(cache) && cache!.models[provider]) {
-    return cache!.models[provider];
+  if (!forceRefresh && isCacheValid(cache) && providerCache?.[cacheKey]) {
+    return providerCache[cacheKey];
   }
 
   let models: string[] = [];
@@ -224,7 +251,7 @@ export async function fetchModelsForProvider(
   switch (provider.toLowerCase()) {
     case OCO_AI_PROVIDER_ENUM.OPENAI:
       if (apiKey) {
-        models = await fetchOpenAIModels(apiKey);
+        models = await fetchOpenAIModels(apiKey, baseUrl);
       } else {
         models = MODEL_LIST.openai;
       }
@@ -240,7 +267,7 @@ export async function fetchModelsForProvider(
 
     case OCO_AI_PROVIDER_ENUM.ANTHROPIC:
       if (apiKey) {
-        models = await fetchAnthropicModels(apiKey);
+        models = await fetchAnthropicModels(apiKey, baseUrl);
       } else {
         models = MODEL_LIST.anthropic;
       }
@@ -261,7 +288,7 @@ export async function fetchModelsForProvider(
 
     case OCO_AI_PROVIDER_ENUM.MISTRAL:
       if (apiKey) {
-        models = await fetchMistralModels(apiKey);
+        models = await fetchMistralModels(apiKey, baseUrl);
       } else {
         models = MODEL_LIST.mistral;
       }
@@ -269,14 +296,18 @@ export async function fetchModelsForProvider(
 
     case OCO_AI_PROVIDER_ENUM.DEEPSEEK:
       if (apiKey) {
-        models = await fetchDeepSeekModels(apiKey);
+        models = await fetchDeepSeekModels(apiKey, baseUrl);
       } else {
         models = MODEL_LIST.deepseek;
       }
       break;
 
-    case OCO_AI_PROVIDER_ENUM.AIMLAPI:
-      models = MODEL_LIST.aimlapi;
+    case OCO_AI_PROVIDER_ENUM.MINIMAX:
+      if (apiKey) {
+        models = await fetchMiniMaxModels(apiKey, baseUrl);
+      } else {
+        models = MODEL_LIST.minimax;
+      }
       break;
 
     case OCO_AI_PROVIDER_ENUM.OPENROUTER:
@@ -287,29 +318,17 @@ export async function fetchModelsForProvider(
       }
       break;
 
-    case OCO_AI_PROVIDER_ENUM.ORCAROUTER:
-      if (apiKey) {
-        models = await fetchOrcaRouterModels(apiKey);
-      } else {
-        models = MODEL_LIST.orcarouter;
-      }
-      break;
-
     default:
       models = MODEL_LIST.openai;
   }
 
   // Update cache
-  const existingCache = cache?.models || {};
-  existingCache[provider] = models;
-  writeCache(existingCache);
+  writeCache({
+    ...cache?.models,
+    [provider]: { ...providerCache, [cacheKey]: models }
+  });
 
   return models;
-}
-
-export function getModelsForProvider(provider: string): string[] {
-  const providerKey = provider.toLowerCase() as keyof typeof MODEL_LIST;
-  return MODEL_LIST[providerKey] || MODEL_LIST.openai;
 }
 
 export function clearModelCache(): void {
@@ -332,14 +351,13 @@ export function getCacheInfo(): {
   }
   return {
     timestamp: cache.timestamp,
-    providers: Object.keys(cache.models || {})
+    providers: Object.keys(cache.models)
   };
 }
 
-export function getCachedModels(provider: string): string[] | null {
-  const cache = readCache();
-  if (!cache || !cache.models[provider]) {
-    return null;
-  }
-  return cache.models[provider];
+export function getCachedModels(
+  provider: string,
+  baseUrl?: string
+): string[] | null {
+  return readCache()?.models[provider]?.[baseUrl ?? ''] ?? null;
 }

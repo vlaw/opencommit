@@ -2,22 +2,21 @@ import { select, confirm, isCancel } from '@clack/prompts';
 import chalk from 'chalk';
 import { OpenAI } from 'openai';
 import {
+  ConfigType,
   DEFAULT_TOKEN_LIMITS,
   getConfig,
   setGlobalConfig,
   getGlobalConfig,
-  MODEL_LIST,
+  OCO_AI_PROVIDER_ENUM,
   RECOMMENDED_MODELS
 } from './commands/config';
+import { isGroqReasoningModel } from './engine/groq';
 import { getMainCommitPrompt } from './prompts';
 import { getEngine } from './utils/engine';
-import {
-  isModelNotFoundError,
-  getSuggestedModels,
-  ModelNotFoundError
-} from './utils/errors';
+import { isModelNotFoundError, getSuggestedModels } from './utils/errors';
 import { GenerateCommitMessageErrorEnum } from './utils/generateCommitMessageErrors';
 import { mergeDiffs } from './utils/mergeDiffs';
+import { isReasoningModel } from './utils/reasoningModel';
 import {
   AsyncTask,
   runTasksWithConcurrency
@@ -32,11 +31,13 @@ import {
 const generateCommitMessageChatCompletionPrompt = async (
   diff: string,
   fullGitMojiSpec: boolean,
-  context: string
+  context: string,
+  config: ConfigType
 ): Promise<Array<OpenAI.Chat.Completions.ChatCompletionMessageParam>> => {
   const INIT_MESSAGES_PROMPT = await getMainCommitPrompt(
     fullGitMojiSpec,
-    context
+    context,
+    config
   );
 
   const chatContextAsCompletionRequest = [...INIT_MESSAGES_PROMPT];
@@ -50,7 +51,6 @@ const generateCommitMessageChatCompletionPrompt = async (
 };
 
 async function handleModelNotFoundError(
-  error: Error,
   provider: string,
   currentModel: string
 ): Promise<string | null> {
@@ -139,109 +139,129 @@ const ADJUSTMENT_FACTOR = 20;
 const MAX_CONCURRENT_GENERATIONS = 3;
 type CommitMessage = string | null | undefined;
 
+// A message can contain terminal commands, such as escape sequences.
+const removeControlCharacters = (message: string): string =>
+  message.replace(/[^\P{Cc}\n\t]/gu, '');
+
+/**
+ * Generates a commit message for `diff` with an already resolved config.
+ * Errors go to the caller. Interactive recovery stays in
+ * `generateCommitMessageByDiff`.
+ */
+export const generateCommitMessageWithConfig = async (
+  diff: string,
+  config: ConfigType,
+  fullGitMojiSpec: boolean = false,
+  context: string = ''
+): Promise<string> => {
+  const INIT_MESSAGES_PROMPT = await getMainCommitPrompt(
+    fullGitMojiSpec,
+    context,
+    config
+  );
+
+  const INIT_MESSAGES_PROMPT_LENGTH = INIT_MESSAGES_PROMPT.map(
+    (msg) => tokenCount(msg.content as string) + 4
+  ).reduce((a, b) => a + b, 0);
+
+  const isGroqReasoning =
+    config.OCO_AI_PROVIDER === OCO_AI_PROVIDER_ENUM.GROQ &&
+    isGroqReasoningModel(config.OCO_MODEL);
+  const isReasoning = isReasoningModel(
+    config.OCO_MODEL,
+    config.OCO_REASONING ?? (isGroqReasoning || undefined)
+  );
+
+  const maxInputTokens =
+    config.OCO_TOKENS_MAX_INPUT ??
+    DEFAULT_TOKEN_LIMITS.DEFAULT_MAX_TOKENS_INPUT;
+
+  const maxOutputTokens = isReasoning
+    ? (config.OCO_REASONING_MAX_TOKENS ??
+      DEFAULT_TOKEN_LIMITS.DEFAULT_MAX_REASONING)
+    : (config.OCO_TOKENS_MAX_OUTPUT ??
+      DEFAULT_TOKEN_LIMITS.DEFAULT_MAX_TOKENS_OUTPUT);
+
+  const MAX_REQUEST_TOKENS =
+    maxInputTokens -
+    ADJUSTMENT_FACTOR -
+    INIT_MESSAGES_PROMPT_LENGTH -
+    maxOutputTokens;
+
+  let commitMessage: CommitMessage;
+
+  if ((await tokenCountAsync(diff)) >= MAX_REQUEST_TOKENS) {
+    const commitMessageTasks = await getCommitMessageTasksFromFileDiffs(
+      diff,
+      MAX_REQUEST_TOKENS,
+      fullGitMojiSpec,
+      context,
+      config
+    );
+
+    // A chunk without a message adds nothing to the combined message.
+    const commitMessages = (
+      await runTasksWithConcurrency(
+        commitMessageTasks,
+        MAX_CONCURRENT_GENERATIONS
+      )
+    ).filter((message): message is string => Boolean(message));
+
+    // Keep one-line mode intact when a large diff is split into multiple
+    // requests by combining the subject from each generated message.
+    commitMessage = config.OCO_ONE_LINE_COMMIT
+      ? commitMessages
+          .map((message) => message.split('\n')[0].trim())
+          .join('; ')
+      : commitMessages.join('\n\n');
+  } else {
+    const messages = await generateCommitMessageChatCompletionPrompt(
+      diff,
+      fullGitMojiSpec,
+      context,
+      config
+    );
+
+    commitMessage = await getEngine(config).generateCommitMessage(messages);
+  }
+
+  commitMessage = removeControlCharacters(commitMessage ?? '');
+  if (!commitMessage)
+    throw new Error(GenerateCommitMessageErrorEnum.emptyMessage);
+
+  return commitMessage;
+};
+
 export const generateCommitMessageByDiff = async (
   diff: string,
   fullGitMojiSpec: boolean = false,
   context: string = '',
-  retryWithModel?: string
+  canPrompt: boolean = true
 ): Promise<string> => {
-  const currentConfig = getConfig();
-  const provider = currentConfig.OCO_AI_PROVIDER || 'openai';
-  const currentModel = retryWithModel || currentConfig.OCO_MODEL;
+  const config = getConfig();
 
   try {
-    const INIT_MESSAGES_PROMPT = await getMainCommitPrompt(
-      fullGitMojiSpec,
-      context
-    );
-
-    const INIT_MESSAGES_PROMPT_LENGTH = INIT_MESSAGES_PROMPT.map(
-      (msg) => tokenCount(msg.content as string) + 4
-    ).reduce((a, b) => a + b, 0);
-
-    const isReasoningModel =
-      typeof currentConfig.OCO_REASONING === 'boolean'
-        ? currentConfig.OCO_REASONING
-        : /^(o[1-9]|gpt-5)/.test(currentModel);
-
-    const maxInputTokens =
-      currentConfig.OCO_TOKENS_MAX_INPUT ??
-      DEFAULT_TOKEN_LIMITS.DEFAULT_MAX_TOKENS_INPUT;
-
-    const maxOutputTokens = isReasoningModel
-      ? currentConfig.OCO_REASONING_MAX_TOKENS ??
-        DEFAULT_TOKEN_LIMITS.DEFAULT_MAX_REASONING
-      : currentConfig.OCO_TOKENS_MAX_OUTPUT ??
-        DEFAULT_TOKEN_LIMITS.DEFAULT_MAX_TOKENS_OUTPUT;
-
-    const MAX_REQUEST_TOKENS =
-      maxInputTokens -
-      ADJUSTMENT_FACTOR -
-      INIT_MESSAGES_PROMPT_LENGTH -
-      maxOutputTokens;
-
-    if ((await tokenCountAsync(diff)) >= MAX_REQUEST_TOKENS) {
-      const commitMessageTasks = await getCommitMessageTasksFromFileDiffs(
-        diff,
-        MAX_REQUEST_TOKENS,
-        fullGitMojiSpec,
-        context
-      );
-
-      const commitMessages = await runTasksWithConcurrency(
-        commitMessageTasks,
-        MAX_CONCURRENT_GENERATIONS
-      );
-
-      // Keep one-line mode intact when a large diff is split into multiple
-      // requests by combining the subject from each generated message.
-      if (currentConfig.OCO_ONE_LINE_COMMIT) {
-        return commitMessages
-          .filter(Boolean)
-          .map((message) => message!.split('\n')[0].trim())
-          .join('; ');
-      }
-
-      return commitMessages.join('\n\n');
-    }
-
-    const messages = await generateCommitMessageChatCompletionPrompt(
+    return await generateCommitMessageWithConfig(
       diff,
+      config,
       fullGitMojiSpec,
       context
     );
-
-    const engine = getEngine();
-    const commitMessage = await engine.generateCommitMessage(messages);
-
-    if (!commitMessage)
-      throw new Error(GenerateCommitMessageErrorEnum.emptyMessage);
-
-    return commitMessage;
   } catch (error) {
     // Handle model-not-found errors with interactive recovery
-    if (isModelNotFoundError(error)) {
+    if (canPrompt && isModelNotFoundError(error)) {
       const newModel = await handleModelNotFoundError(
-        error as Error,
-        provider,
-        currentModel
+        config.OCO_AI_PROVIDER || 'openai',
+        config.OCO_MODEL
       );
 
       if (newModel) {
         console.log(chalk.cyan(`Retrying with ${newModel}...\n`));
-        // Retry with the new model by updating config temporarily
-        const existingConfig = getGlobalConfig();
-        setGlobalConfig({
-          ...existingConfig,
-          OCO_MODEL: newModel
-        } as any);
+        // The environment has the highest priority in getConfig(), so all
+        // code in this run uses the new model. The saved config stays as is.
+        process.env.OCO_MODEL = newModel;
 
-        return generateCommitMessageByDiff(
-          diff,
-          fullGitMojiSpec,
-          context,
-          newModel
-        );
+        return generateCommitMessageByDiff(diff, fullGitMojiSpec, context);
       }
     }
 
@@ -251,27 +271,26 @@ export const generateCommitMessageByDiff = async (
 
 async function getMessageTasksByChangesInFile(
   fileDiff: string,
-  separator: string,
   maxChangeLength: number,
   fullGitMojiSpec: boolean,
-  context: string
+  context: string,
+  config: ConfigType
 ): Promise<Array<AsyncTask<CommitMessage>>> {
-  const hunkHeaderSeparator = '@@ ';
-  const [fileHeader, ...fileDiffByLines] = fileDiff.split(hunkHeaderSeparator);
+  // The file header is the text before the first hunk. A diff without hunks
+  // has no header and is split by lines.
+  const firstHunkIndex = Math.max(fileDiff.search(/^@@ /m), 0);
+  const fileHeader = fileDiff.slice(0, firstHunkIndex);
+  const hunks = fileDiff.slice(firstHunkIndex).split(/(?=^@@ )/m);
 
-  // merge multiple line-diffs into 1 to save tokens
-  const mergedChanges = await mergeDiffs(
-    fileDiffByLines.map((line) => hunkHeaderSeparator + line),
-    maxChangeLength
-  );
+  // merge multiple hunks into 1 to save tokens
+  const mergedChanges = await mergeDiffs(hunks, maxChangeLength);
 
   const lineDiffsWithHeader = [] as string[];
   for (const change of mergedChanges) {
-    const diffPrefix = separator + fileHeader;
-    const totalChange = diffPrefix + change;
+    const totalChange = fileHeader + change;
     if ((await tokenCountAsync(totalChange)) > maxChangeLength) {
       // If the totalChange is too large, split it into smaller pieces
-      const splitChanges = await splitDiff(change, diffPrefix, maxChangeLength);
+      const splitChanges = await splitDiff(change, fileHeader, maxChangeLength);
       lineDiffsWithHeader.push(...splitChanges);
     } else {
       lineDiffsWithHeader.push(totalChange);
@@ -283,10 +302,11 @@ async function getMessageTasksByChangesInFile(
       const messages = await generateCommitMessageChatCompletionPrompt(
         lineDiff,
         fullGitMojiSpec,
-        context
+        context,
+        config
       );
 
-      const engine = getEngine();
+      const engine = getEngine(config);
       return engine.generateCommitMessage(messages);
     }
   );
@@ -294,6 +314,88 @@ async function getMessageTasksByChangesInFile(
 
 const getLinesWithEndings = (content: string): string[] =>
   content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+
+const isChangedLine = (line: string): boolean => /^[+-]/.test(line);
+
+// Each group has one changed line and the unchanged lines before it. The last
+// group also has the unchanged lines after it. A "\\ No newline" marker stays
+// with the line that it describes.
+const getChangeGroups = (diff: string): string[] => {
+  const groups: string[] = [];
+  let group = '';
+  let hasChange = false;
+
+  for (const line of getLinesWithEndings(diff)) {
+    if (hasChange && !line.startsWith('\\')) {
+      groups.push(group);
+      group = '';
+      hasChange = false;
+    }
+
+    group += line;
+    hasChange ||= isChangedLine(line);
+  }
+
+  if (!hasChange && groups.length > 0) group = groups.pop() + group;
+
+  return [...groups, group];
+};
+
+const takeLines = async (
+  lines: string[],
+  maxTokens: number
+): Promise<string[]> => {
+  let tokens = 0;
+
+  for (const [index, line] of lines.entries()) {
+    tokens += await tokenCountAsync(line);
+    if (tokens > maxTokens) return lines.slice(0, index);
+  }
+
+  return lines;
+};
+
+// Splits the changed line of a group. Each part keeps the marker of the line.
+// The nearest unchanged lines stay if they leave half of the space or more.
+async function splitChangeGroup(
+  group: string,
+  maxTokens: number
+): Promise<string[]> {
+  const lines = getLinesWithEndings(group);
+  const changeIndex = lines.findIndex(isChangedLine);
+  if (changeIndex === -1) return splitByTokenLimit(group, maxTokens);
+
+  const availableTokens = maxTokens - TOKEN_BOUNDARY_RESERVE;
+  const maxContextTokens = availableTokens / 4;
+  const linesBefore = lines.slice(0, changeIndex).reverse();
+  const linesAfter = lines.slice(changeIndex + 1);
+  const before = (await takeLines(linesBefore, maxContextTokens))
+    .reverse()
+    .join('');
+  const after = (await takeLines(linesAfter, maxContextTokens)).join('');
+
+  const [, marker, content, lineEnd] = lines[changeIndex].match(
+    /^([+-])([^\n]*)(\n?)$/
+  )!;
+  const contextTokens = await tokenCountAsync(
+    before + marker + lineEnd + after
+  );
+  const maxContentTokens = availableTokens - contextTokens;
+
+  if (maxContentTokens <= 0) {
+    throw new Error(GenerateCommitMessageErrorEnum.outputTokensTooHigh);
+  }
+
+  // An empty changed line has no content to split.
+  const contentParts = content
+    ? await splitByTokenLimit(content, maxContentTokens)
+    : [content];
+  const parts = contentParts.map((part) => marker + part + lineEnd);
+  parts[0] = before + parts[0];
+  parts[parts.length - 1] += after;
+
+  return parts;
+}
 
 async function splitDiff(
   diff: string,
@@ -311,20 +413,15 @@ async function splitDiff(
     throw new Error(GenerateCommitMessageErrorEnum.outputTokensTooHigh);
   }
 
-  const lineChunks = await mergeDiffs(getLinesWithEndings(diff), maxDiffTokens);
+  const chunks = await mergeDiffs(getChangeGroups(diff), maxDiffTokens);
   const splitDiffs: string[] = [];
 
-  for (const lineChunk of lineChunks) {
-    if ((await tokenCountAsync(lineChunk)) <= maxDiffTokens) {
-      splitDiffs.push(prefix + lineChunk);
-      continue;
-    }
-
-    const oversizedLineChunks = await splitByTokenLimit(
-      lineChunk,
-      maxDiffTokens
-    );
-    splitDiffs.push(...oversizedLineChunks.map((chunk) => prefix + chunk));
+  for (const chunk of chunks) {
+    const parts =
+      (await tokenCountAsync(chunk)) <= maxDiffTokens
+        ? [chunk]
+        : await splitChangeGroup(chunk, maxDiffTokens);
+    splitDiffs.push(...parts.map((part) => prefix + part));
   }
 
   return splitDiffs;
@@ -334,14 +431,12 @@ export const getCommitMessageTasksFromFileDiffs = async (
   diff: string,
   maxDiffLength: number,
   fullGitMojiSpec: boolean,
-  context: string
+  context: string,
+  config: ConfigType
 ) => {
-  const separator = 'diff --git ';
-
-  const diffByFiles = diff
-    .split(separator)
-    .slice(1)
-    .map((fileDiff) => separator + fileDiff);
+  // Split before each file header. Text without a file header stays in its
+  // own part, so no part of the diff is lost.
+  const diffByFiles = diff.split(/(?=^diff --git )/m);
 
   // merge multiple files-diffs into 1 prompt to save tokens
   const mergedFilesDiffs = await mergeDiffs(diffByFiles, maxDiffLength);
@@ -352,11 +447,11 @@ export const getCommitMessageTasksFromFileDiffs = async (
     if ((await tokenCountAsync(fileDiff)) > maxDiffLength) {
       // if file-diff is bigger than gpt context — split fileDiff into lineDiff
       const messageTasks = await getMessageTasksByChangesInFile(
-        fileDiff.slice(separator.length),
-        separator,
+        fileDiff,
         maxDiffLength,
         fullGitMojiSpec,
-        context
+        context,
+        config
       );
 
       commitMessageTasks.push(...messageTasks);
@@ -365,10 +460,11 @@ export const getCommitMessageTasksFromFileDiffs = async (
         const messages = await generateCommitMessageChatCompletionPrompt(
           fileDiff,
           fullGitMojiSpec,
-          context
+          context,
+          config
         );
 
-        const engine = getEngine();
+        const engine = getEngine(config);
         return engine.generateCommitMessage(messages);
       });
     }
@@ -376,7 +472,3 @@ export const getCommitMessageTasksFromFileDiffs = async (
 
   return commitMessageTasks;
 };
-
-function delay(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}

@@ -1,8 +1,9 @@
 import { OpenAI } from 'openai';
-import { HttpsProxyAgent } from 'https-proxy-agent';
 import { parseCustomHeaders } from '../utils/customHeaders';
 import { normalizeEngineError } from '../utils/engineErrorHandler';
 import { GenerateCommitMessageErrorEnum } from '../utils/generateCommitMessageErrors';
+import { createProxyFetch } from '../utils/proxy';
+import { canDisableReasoning, isReasoningModel } from '../utils/reasoningModel';
 import { removeContentTags } from '../utils/removeContentTags';
 import { tokenCount } from '../utils/tokenCount';
 import { AiEngine, AiEngineConfig } from './Engine';
@@ -14,27 +15,29 @@ export class OpenAiEngine implements AiEngine {
   client: OpenAI;
 
   /**
-   * Provider name used for error normalization. Subclasses that reuse the
-   * OpenAI-compatible transport (e.g. OrcaRouter) override this so errors
-   * are attributed to the right provider without re-implementing the
-   * request path.
+   * Provider name used for error normalization. Every subclass for another
+   * OpenAI-compatible API must pass its name to the constructor: then the
+   * engine does not send the SDK's OPENAI_* env defaults to that provider.
    */
   protected providerName = 'openai';
+  protected useSamplingParameters = true;
 
-  constructor(config: OpenAiConfig) {
+  constructor(config: OpenAiConfig, compatibleProvider?: string) {
     this.config = config;
 
     const clientOptions: OpenAI.ClientOptions = {
       apiKey: config.apiKey
     };
 
-    if (config.baseURL) {
-      clientOptions.baseURL = config.baseURL;
+    if (compatibleProvider) {
+      this.providerName = compatibleProvider;
+      // Avoid the SDK's OpenAI environment defaults for this provider.
+      clientOptions.organization = null;
+      clientOptions.project = null;
     }
 
-    const proxy = config.proxy;
-    if (proxy) {
-      clientOptions.httpAgent = new HttpsProxyAgent(proxy);
+    if (config.baseURL) {
+      clientOptions.baseURL = config.baseURL;
     }
 
     if (config.customHeaders) {
@@ -44,14 +47,10 @@ export class OpenAiEngine implements AiEngine {
       }
     }
 
-    // The OpenAI SDK's internal fetch may resolve before globalThis.fetch is
-    // available in some Node.js versions, causing premature connection errors.
-    // Explicitly binding globalThis.fetch here defers resolution to call time,
-    // ensuring the runtime's native fetch is used instead of the SDK's bundled
-    // undici — which also avoids double-initialisation in newer Node (>=18).
-    if (!clientOptions.fetch && typeof globalThis.fetch === 'function') {
-      clientOptions.fetch = (...args) => globalThis.fetch(...args);
-    }
+    // Use the native fetch, resolved at call time, instead of the SDK's
+    // bundled fetch, which can fail early in some Node.js versions. The native
+    // fetch ignores `httpAgent`, so the proxy goes through its dispatcher.
+    clientOptions.fetch = createProxyFetch(config.proxy);
 
     this.client = new OpenAI(clientOptions);
   }
@@ -59,23 +58,17 @@ export class OpenAiEngine implements AiEngine {
   public generateCommitMessage = async (
     messages: Array<OpenAI.Chat.Completions.ChatCompletionMessageParam>
   ): Promise<string | null> => {
-    const isReasoningModel =
-      typeof this.config.isReasoning === 'boolean'
-        ? this.config.isReasoning
-        : /^(o[1-9]|gpt-5)/.test(this.config.model);
+    const isReasoning = isReasoningModel(
+      this.config.model,
+      this.config.isReasoning
+    );
 
     const reasoningTokens = this.config.tokensMaxReasoning || 1000;
 
     const params = {
       model: this.config.model,
       messages,
-      ...(isReasoningModel
-        ? { max_completion_tokens: reasoningTokens }
-        : {
-            temperature: 0,
-            top_p: 0.1,
-            max_tokens: this.config.maxTokensOutput
-          })
+      ...this.getOutputParams(isReasoning, reasoningTokens)
     };
 
     try {
@@ -85,7 +78,7 @@ export class OpenAiEngine implements AiEngine {
 
       const maxInputLimit = this.config.maxTokensInput;
 
-      const maxOutPutLimit = isReasoningModel
+      const maxOutPutLimit = isReasoning
         ? reasoningTokens
         : this.config.maxTokensOutput;
 
@@ -103,4 +96,21 @@ export class OpenAiEngine implements AiEngine {
       throw normalizeEngineError(error, this.providerName, this.config.model);
     }
   };
+
+  private getOutputParams(isReasoning: boolean, reasoningTokens: number) {
+    if (isReasoning) return { max_completion_tokens: reasoningTokens };
+
+    const { model, maxTokensOutput } = this.config;
+    if (canDisableReasoning(model)) {
+      return {
+        max_completion_tokens: maxTokensOutput,
+        reasoning_effort: 'none'
+      };
+    }
+
+    return {
+      max_tokens: maxTokensOutput,
+      ...(this.useSamplingParameters ? { temperature: 0, top_p: 0.1 } : {})
+    };
+  }
 }

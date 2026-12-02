@@ -2,7 +2,12 @@ import { intro, outro, spinner } from '@clack/prompts';
 import chalk from 'chalk';
 import { command } from 'cleye';
 import { COMMANDS } from './ENUMS';
-import { MODEL_LIST, OCO_AI_PROVIDER_ENUM, getConfig } from './config';
+import {
+  ConfigType,
+  MODEL_LIST,
+  OCO_AI_PROVIDER_ENUM,
+  getConfig
+} from './config';
 import {
   fetchModelsForProvider,
   clearModelCache,
@@ -27,23 +32,11 @@ function formatCacheAge(timestamp: number | null): string {
   return 'just now';
 }
 
-async function listModels(
-  provider: string,
-  useCache: boolean = true
-): Promise<void> {
+async function listModels(provider: string, apiUrl?: string): Promise<void> {
   const config = getConfig();
-  const apiKey = config.OCO_API_KEY;
   const currentModel = config.OCO_MODEL;
 
-  // Get cached models or fetch new ones
-  let models: string[] = [];
-
-  if (useCache) {
-    const cached = getCachedModels(provider);
-    if (cached) {
-      models = cached;
-    }
-  }
+  let models = getCachedModels(provider, apiUrl) ?? [];
 
   if (models.length === 0) {
     // Fallback to hardcoded list
@@ -69,10 +62,11 @@ async function listModels(
   console.log('');
 }
 
-async function refreshModels(provider: string): Promise<void> {
-  const config = getConfig();
-  const apiKey = config.OCO_API_KEY;
-
+async function refreshModels(
+  provider: string,
+  apiKey?: string,
+  apiUrl?: string
+): Promise<void> {
   const loadingSpinner = spinner();
   loadingSpinner.start(`Fetching models from ${provider}...`);
 
@@ -80,16 +74,11 @@ async function refreshModels(provider: string): Promise<void> {
   clearModelCache();
 
   try {
-    const models = await fetchModelsForProvider(
-      provider,
-      apiKey,
-      undefined,
-      true
-    );
+    const models = await fetchModelsForProvider(provider, apiKey, apiUrl, true);
     loadingSpinner.stop(`${chalk.green('+')} Fetched ${models.length} models`);
 
     // List the models
-    await listModels(provider, true);
+    await listModels(provider, apiUrl);
   } catch (error) {
     loadingSpinner.stop(chalk.red('Failed to fetch models'));
     console.error(
@@ -122,8 +111,9 @@ export const modelsCommand = command(
   },
   async ({ flags }) => {
     const config = getConfig();
-    const provider =
-      flags.provider || config.OCO_AI_PROVIDER || OCO_AI_PROVIDER_ENUM.OPENAI;
+    const configuredProvider =
+      config.OCO_AI_PROVIDER || OCO_AI_PROVIDER_ENUM.OPENAI;
+    const provider = flags.provider || configuredProvider;
 
     intro(chalk.bgCyan(' OpenCommit Models '));
 
@@ -144,10 +134,14 @@ export const modelsCommand = command(
       console.log(chalk.dim('  No cached models'));
     }
 
+    // The configured key and URL belong to the configured provider only.
+    const { OCO_API_KEY: apiKey, OCO_API_URL: apiUrl }: Partial<ConfigType> =
+      provider.toLowerCase() === configuredProvider.toLowerCase() ? config : {};
+
     if (flags.refresh) {
-      await refreshModels(provider);
+      await refreshModels(provider, apiKey, apiUrl);
     } else {
-      await listModels(provider);
+      await listModels(provider, apiUrl);
     }
 
     outro(`Run ${chalk.cyan('oco models --refresh')} to update the model list`);

@@ -1,16 +1,23 @@
-import { intro, outro, select, text, isCancel, spinner } from '@clack/prompts';
+import {
+  intro,
+  outro,
+  select,
+  text,
+  password,
+  isCancel,
+  spinner
+} from '@clack/prompts';
 import chalk from 'chalk';
 import { command } from 'cleye';
 import { COMMANDS } from './ENUMS';
 import {
-  CONFIG_KEYS,
   MODEL_LIST,
   OCO_AI_PROVIDER_ENUM,
   getConfig,
-  setGlobalConfig,
-  getGlobalConfig,
   getIsGlobalConfigFileExist,
-  DEFAULT_CONFIG,
+  savePromptedApiKey,
+  useApiKeyForCurrentRun,
+  updateGlobalConfig,
   PROVIDER_API_KEY_URLS,
   RECOMMENDED_MODELS
 } from './config';
@@ -71,19 +78,13 @@ const SETUP_PROVIDERS: SetupProviderDefinition[] = [
     selectionGroup: 'other'
   },
   {
-    provider: OCO_AI_PROVIDER_ENUM.OPENROUTER,
-    displayName: 'OpenRouter (Multiple providers)',
+    provider: OCO_AI_PROVIDER_ENUM.MINIMAX,
+    displayName: 'MiniMax',
     selectionGroup: 'other'
   },
   {
-    provider: OCO_AI_PROVIDER_ENUM.ORCAROUTER,
-    displayName: 'OrcaRouter (Smart routing gateway)',
-    selectionGroup: 'other',
-    firstRunRequirement: 'apiKey'
-  },
-  {
-    provider: OCO_AI_PROVIDER_ENUM.AIMLAPI,
-    displayName: 'AI/ML API',
+    provider: OCO_AI_PROVIDER_ENUM.OPENROUTER,
+    displayName: 'OpenRouter (Multiple providers)',
     selectionGroup: 'other'
   },
   {
@@ -163,15 +164,23 @@ async function getApiKey(provider: string): Promise<string | symbol> {
     message = `Enter your API key:\n${chalk.dim(`  Get your key at: ${url}`)}`;
   }
 
-  return await text({
+  return await password({
     message,
-    placeholder: 'sk-...',
     validate: (value) => {
       if (!value || value.trim().length === 0) {
         return 'API key is required';
       }
       return undefined;
     }
+  });
+}
+
+async function getAzureEndpoint(): Promise<string | symbol> {
+  return await text({
+    message: 'Enter your Azure OpenAI endpoint:',
+    placeholder: 'https://<resource>.openai.azure.com',
+    validate: (value) =>
+      URL.canParse(value ?? '') ? undefined : 'A valid URL is required'
   });
 }
 
@@ -241,7 +250,7 @@ async function selectModel(
 
     // Use default from config
     const providerKey = provider.toLowerCase() as keyof typeof MODEL_LIST;
-    return MODEL_LIST[providerKey]?.[0] || 'gpt-4o-mini';
+    return MODEL_LIST[providerKey]?.[0] || MODEL_LIST.openai[0];
   }
 
   // Get recommended model for this provider
@@ -493,6 +502,16 @@ export async function runSetup(): Promise<boolean> {
       return false;
     }
 
+    // Azure has no default endpoint.
+    const apiUrl =
+      provider === OCO_AI_PROVIDER_ENUM.AZURE
+        ? await getAzureEndpoint()
+        : undefined;
+    if (isCancel(apiUrl)) {
+      outro('Setup cancelled');
+      return false;
+    }
+
     const model = await selectModel(provider as string, apiKey as string);
     if (isCancel(model)) {
       outro('Setup cancelled');
@@ -502,21 +521,25 @@ export async function runSetup(): Promise<boolean> {
     config = {
       OCO_AI_PROVIDER: provider,
       OCO_API_KEY: apiKey,
+      OCO_API_URL: apiUrl,
       OCO_MODEL: model
     };
   }
 
-  // Save configuration
-  const existingConfig = getIsGlobalConfigFileExist()
-    ? getGlobalConfig()
-    : DEFAULT_CONFIG;
+  // Some flows ask for no URL. Then clear the saved endpoint, because it can
+  // belong to another service, which must not get the new key.
+  if (!config.OCO_API_URL) {
+    config.OCO_API_URL = undefined;
+    config.OCO_API_CUSTOM_HEADERS = undefined;
+  }
 
-  const newConfig = {
-    ...existingConfig,
-    ...config
-  };
-
-  setGlobalConfig(newConfig as any);
+  updateGlobalConfig(config);
+  if (getProviderConfigRequirement(provider) === 'apiKey') {
+    useApiKeyForCurrentRun(
+      provider as OCO_AI_PROVIDER_ENUM,
+      config.OCO_API_KEY
+    );
+  }
 
   outro(
     `${chalk.green(
@@ -534,14 +557,17 @@ export function isFirstRun(): boolean {
   const config = getConfig();
 
   const provider = config.OCO_AI_PROVIDER || OCO_AI_PROVIDER_ENUM.OPENAI;
+  if (provider === OCO_AI_PROVIDER_ENUM.LLAMACPP && config.OCO_API_URL) {
+    return false;
+  }
 
   const requirement = getProviderConfigRequirement(provider);
   const hasRequiredConfig =
     requirement === 'model'
       ? Boolean(config.OCO_MODEL)
       : requirement === 'apiKey'
-      ? Boolean(config.OCO_API_KEY)
-      : true;
+        ? Boolean(config.OCO_API_KEY)
+        : true;
 
   // Trigger the full setup wizard only when nothing usable was configured yet.
   return !hasGlobalConfig && !hasRequiredConfig;
@@ -568,13 +594,11 @@ export async function promptForMissingApiKey(): Promise<boolean> {
     return false;
   }
 
-  const existingConfig = getGlobalConfig();
-  setGlobalConfig({
-    ...existingConfig,
-    OCO_API_KEY: apiKey as string
-  } as any);
-
-  console.log(chalk.green('✔') + ' API key saved\n');
+  const saved = savePromptedApiKey(provider, apiKey as string);
+  console.log(
+    chalk.green('✔') +
+      (saved ? ' API key saved\n' : ' API key set for this run\n')
+  );
   return true;
 }
 

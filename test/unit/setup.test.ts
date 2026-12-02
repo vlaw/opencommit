@@ -6,6 +6,7 @@ const introMock = jest.fn();
 const outroMock = jest.fn();
 const selectMock = jest.fn();
 const textMock = jest.fn();
+const passwordMock = jest.fn();
 const isCancelMock = jest.fn((value: unknown) => value === CANCEL);
 const spinnerMock = jest.fn(() => ({
   start: jest.fn(),
@@ -13,8 +14,7 @@ const spinnerMock = jest.fn(() => ({
 }));
 
 const getConfigMock = jest.fn();
-const setGlobalConfigMock = jest.fn();
-const getGlobalConfigMock = jest.fn(() => ({}));
+const savePromptedApiKeyMock = jest.fn();
 const getIsGlobalConfigFileExistMock = jest.fn();
 const consoleLogMock = jest.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -34,9 +34,8 @@ const OCO_AI_PROVIDER_ENUM = {
   MISTRAL: 'mistral',
   MLX: 'mlx',
   DEEPSEEK: 'deepseek',
-  AIMLAPI: 'aimlapi',
-  OPENROUTER: 'openrouter',
-  ORCAROUTER: 'orcarouter'
+  MINIMAX: 'minimax',
+  OPENROUTER: 'openrouter'
 } as const;
 
 jest.unstable_mockModule('@clack/prompts', () => ({
@@ -44,6 +43,7 @@ jest.unstable_mockModule('@clack/prompts', () => ({
   outro: outroMock,
   select: selectMock,
   text: textMock,
+  password: passwordMock,
   isCancel: isCancelMock,
   spinner: spinnerMock
 }));
@@ -57,10 +57,10 @@ jest.unstable_mockModule('commands/config', () => ({
   MODEL_LIST: {},
   OCO_AI_PROVIDER_ENUM,
   getConfig: getConfigMock,
-  setGlobalConfig: setGlobalConfigMock,
-  getGlobalConfig: getGlobalConfigMock,
+  savePromptedApiKey: savePromptedApiKeyMock,
+  useApiKeyForCurrentRun: jest.fn(),
   getIsGlobalConfigFileExist: getIsGlobalConfigFileExistMock,
-  DEFAULT_CONFIG: {},
+  updateGlobalConfig: jest.fn(),
   PROVIDER_API_KEY_URLS: {},
   RECOMMENDED_MODELS: {}
 }));
@@ -71,9 +71,8 @@ jest.unstable_mockModule('utils/modelCache', () => ({
   getCacheInfo: jest.fn(() => ({ timestamp: null, providers: [] }))
 }));
 
-const { isFirstRun, promptForMissingApiKey, runSetup } = await import(
-  'commands/setup'
-);
+const { isFirstRun, promptForMissingApiKey, runSetup } =
+  await import('commands/setup');
 
 const PRIMARY_OPTIONS = [
   { value: 'openai', label: 'OpenAI (GPT)' },
@@ -88,9 +87,8 @@ const OTHER_OPTIONS = [
   { value: 'groq', label: 'Groq (Fast inference, free tier)' },
   { value: 'mistral', label: 'Mistral AI' },
   { value: 'deepseek', label: 'DeepSeek' },
+  { value: 'minimax', label: 'MiniMax' },
   { value: 'openrouter', label: 'OpenRouter (Multiple providers)' },
-  { value: 'orcarouter', label: 'OrcaRouter (Smart routing gateway)' },
-  { value: 'aimlapi', label: 'AI/ML API' },
   { value: 'azure', label: 'Azure OpenAI' },
   { value: 'mlx', label: 'MLX (Apple Silicon, local)' }
 ];
@@ -139,6 +137,15 @@ describe('setup provider behavior', () => {
     }
   );
 
+  it('uses a configured llama.cpp server on first run without a model', () => {
+    currentConfig = {
+      OCO_AI_PROVIDER: 'llamacpp',
+      OCO_API_URL: 'http://localhost:8080',
+      OCO_MODEL: ''
+    };
+    expect(isFirstRun()).toBe(false);
+  });
+
   it.each([
     'openai',
     'anthropic',
@@ -148,7 +155,7 @@ describe('setup provider behavior', () => {
     'groq',
     'mistral',
     'deepseek',
-    'aimlapi',
+    'minimax',
     'openrouter'
   ])('requires an API key on first run for %s', (provider) => {
     currentConfig = { OCO_AI_PROVIDER: provider, OCO_API_KEY: '' };
@@ -196,8 +203,8 @@ describe('setup provider behavior', () => {
       currentConfig = { OCO_AI_PROVIDER: provider, OCO_API_KEY: '' };
 
       await expect(promptForMissingApiKey()).resolves.toBe(true);
-      expect(textMock).not.toHaveBeenCalled();
-      expect(setGlobalConfigMock).not.toHaveBeenCalled();
+      expect(passwordMock).not.toHaveBeenCalled();
+      expect(savePromptedApiKeyMock).not.toHaveBeenCalled();
     }
   );
 
@@ -205,11 +212,11 @@ describe('setup provider behavior', () => {
     'keeps %s on the API-key prompt path',
     async (provider) => {
       currentConfig = { OCO_AI_PROVIDER: provider, OCO_API_KEY: '' };
-      textMock.mockResolvedValueOnce(CANCEL);
+      passwordMock.mockResolvedValueOnce(CANCEL);
 
       await expect(promptForMissingApiKey()).resolves.toBe(false);
-      expect(textMock).toHaveBeenCalledTimes(1);
-      expect(setGlobalConfigMock).not.toHaveBeenCalled();
+      expect(passwordMock).toHaveBeenCalledTimes(1);
+      expect(savePromptedApiKeyMock).not.toHaveBeenCalled();
     }
   );
 });

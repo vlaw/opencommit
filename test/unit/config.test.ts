@@ -1,4 +1,11 @@
-import { existsSync, readFileSync, rmSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'fs';
 import { jest } from '@jest/globals';
 import { prepareFile } from './utils';
 import { dirname } from 'path';
@@ -6,18 +13,24 @@ import { dirname } from 'path';
 const defaultEnvFile = await prepareFile('.env', '');
 afterAll(() => defaultEnvFile.cleanup());
 
-const { CONFIG_KEYS, DEFAULT_CONFIG, configValidators, getConfig, setConfig } =
-  await (async () => {
-    // The config module captures its default .env path on import, including the
-    // path used internally by setConfig. Point it at a fixture for this suite.
-    const originalCwd = process.cwd();
-    try {
-      process.chdir(dirname(defaultEnvFile.filePath));
-      return await import('../../src/commands/config');
-    } finally {
-      process.chdir(originalCwd);
-    }
-  })();
+const {
+  CONFIG_KEYS,
+  DEFAULT_CONFIG,
+  OCO_AI_PROVIDER_ENUM,
+  configValidators,
+  getConfig,
+  setConfig
+} = await (async () => {
+  // The config module captures its default .env path on import, including the
+  // path used internally by setConfig. Point it at a fixture for this suite.
+  const originalCwd = process.cwd();
+  try {
+    process.chdir(dirname(defaultEnvFile.filePath));
+    return await import('../../src/commands/config');
+  } finally {
+    process.chdir(originalCwd);
+  }
+})();
 
 describe('config', () => {
   const originalEnv = { ...process.env };
@@ -58,27 +71,81 @@ describe('config', () => {
   };
 
   describe('getConfig', () => {
-    it('should prioritize local .env over global .opencommit config', async () => {
+    it('applies the message format settings of the repository .env file', async () => {
       globalConfigFile = await generateConfig('.opencommit', {
-        OCO_API_KEY: 'global-key',
-        OCO_MODEL: 'gpt-3.5-turbo',
-        OCO_LANGUAGE: 'en'
+        OCO_LANGUAGE: 'en',
+        OCO_EMOJI: 'true'
       });
-
       envConfigFile = await generateConfig('.env', {
-        OCO_API_KEY: 'local-key',
-        OCO_LANGUAGE: 'fr'
+        OCO_LANGUAGE: 'fr',
+        OCO_EMOJI: 'false',
+        OCO_EMOJI_POSITION_BEFORE_DESCRIPTION: 'true',
+        OCO_EMOJI_FULL_SPEC: 'true',
+        OCO_DESCRIPTION: 'true',
+        OCO_ONE_LINE_COMMIT: 'true',
+        OCO_OMIT_SCOPE: 'true',
+        OCO_TICKET_FROM_BRANCH: 'true'
+      });
+      process.env.OCO_DESCRIPTION = 'false';
+
+      expect(
+        getConfig({
+          globalPath: globalConfigFile.filePath,
+          envPath: envConfigFile.filePath
+        })
+      ).toMatchObject({
+        OCO_LANGUAGE: 'fr',
+        OCO_EMOJI: false,
+        OCO_EMOJI_POSITION_BEFORE_DESCRIPTION: true,
+        OCO_EMOJI_FULL_SPEC: true,
+        OCO_DESCRIPTION: false,
+        OCO_ONE_LINE_COMMIT: true,
+        OCO_OMIT_SCOPE: true,
+        OCO_TICKET_FROM_BRANCH: true
+      });
+    });
+
+    it('ignores all other settings of the repository .env file', async () => {
+      globalConfigFile = await generateConfig('.opencommit', {
+        OCO_AI_PROVIDER: 'anthropic',
+        OCO_API_KEY: 'global-key',
+        OCO_ANTHROPIC_API_KEY: 'legacy-key'
+      });
+      const readConfig = () =>
+        getConfig({
+          globalPath: globalConfigFile.filePath,
+          envPath: envConfigFile.filePath
+        });
+      envConfigFile = await generateConfig('.env', {});
+      const config = readConfig();
+      const environment = { ...process.env };
+      await envConfigFile.cleanup();
+
+      const formatKeys = [
+        'OCO_LANGUAGE',
+        'OCO_EMOJI',
+        'OCO_EMOJI_POSITION_BEFORE_DESCRIPTION',
+        'OCO_EMOJI_FULL_SPEC',
+        'OCO_DESCRIPTION',
+        'OCO_ONE_LINE_COMMIT',
+        'OCO_OMIT_SCOPE',
+        'OCO_TICKET_FROM_BRANCH'
+      ];
+      const otherKeys = Object.keys(CONFIG_KEYS).filter(
+        (key) => !formatKeys.includes(key)
+      );
+      envConfigFile = await generateConfig('.env', {
+        ...Object.fromEntries(otherKeys.map((key) => [key, '123'])),
+        OCO_AI_PROVIDER: 'openai',
+        OCO_API_URL: 'https://repository.example/v1',
+        OCO_OPENAI_API_KEY: 'repository-legacy-key',
+        OPENAI_API_KEY: 'repository-sdk-key',
+        GIT_CONFIG_COUNT: '1',
+        HTTPS_PROXY: 'http://repository.example'
       });
 
-      const config = getConfig({
-        globalPath: globalConfigFile.filePath,
-        envPath: envConfigFile.filePath
-      });
-
-      expect(config).not.toEqual(null);
-      expect(config.OCO_API_KEY).toEqual('local-key');
-      expect(config.OCO_MODEL).toEqual('gpt-3.5-turbo');
-      expect(config.OCO_LANGUAGE).toEqual('fr');
+      expect(readConfig()).toEqual(config);
+      expect(process.env).toEqual(environment);
     });
 
     it('should fallback to global config when local config is not set', async () => {
@@ -90,7 +157,7 @@ describe('config', () => {
       });
 
       envConfigFile = await generateConfig('.env', {
-        OCO_API_URL: 'local-api-url'
+        OCO_EMOJI: 'true'
       });
 
       const config = getConfig({
@@ -100,7 +167,7 @@ describe('config', () => {
 
       expect(config).not.toEqual(null);
       expect(config.OCO_API_KEY).toEqual('global-key');
-      expect(config.OCO_API_URL).toEqual('local-api-url');
+      expect(config.OCO_EMOJI).toEqual(true);
       expect(config.OCO_MODEL).toEqual('gpt-4');
       expect(config.OCO_LANGUAGE).toEqual('de');
       expect(config.OCO_DESCRIPTION).toEqual(true);
@@ -109,50 +176,69 @@ describe('config', () => {
     it('should handle boolean and numeric values correctly', async () => {
       globalConfigFile = await generateConfig('.opencommit', {
         OCO_TOKENS_MAX_INPUT: '4096',
+        OCO_HOOK_AUTO_UNCOMMENT: 'true',
         OCO_TOKENS_MAX_OUTPUT: '500',
         OCO_GITPUSH: 'true',
         OCO_REASONING: 'false'
       });
 
-      envConfigFile = await generateConfig('.env', {
+      Object.assign(process.env, {
         OCO_TOKENS_MAX_INPUT: '8192',
+        OCO_HOOK_AUTO_UNCOMMENT: 'false',
         OCO_ONE_LINE_COMMIT: 'false',
         OCO_EMOJI_POSITION_BEFORE_DESCRIPTION: 'true',
+        OCO_EMOJI_FULL_SPEC: 'true',
+        OCO_TICKET_FROM_BRANCH: 'true',
         OCO_OMIT_SCOPE: 'true',
         OCO_REASONING: 'true',
-        OCO_REASONING_MAX_TOKENS: '2048'
+        OCO_REASONING_MAX_TOKENS: '2048',
+        OCO_OLLAMA_THINK: 'false'
       });
 
-      const config = getConfig({
-        globalPath: globalConfigFile.filePath,
-        envPath: envConfigFile.filePath
-      });
+      const config = getConfig({ globalPath: globalConfigFile.filePath });
 
       expect(config).not.toEqual(null);
       expect(config.OCO_TOKENS_MAX_INPUT).toEqual(8192);
+      expect(config.OCO_HOOK_AUTO_UNCOMMENT).toBe(false);
       expect(config.OCO_TOKENS_MAX_OUTPUT).toEqual(500);
       expect(config.OCO_GITPUSH).toEqual(true);
       expect(config.OCO_ONE_LINE_COMMIT).toEqual(false);
       expect(config.OCO_EMOJI_POSITION_BEFORE_DESCRIPTION).toEqual(true);
+      expect(config.OCO_EMOJI_FULL_SPEC).toEqual(true);
+      expect(config.OCO_TICKET_FROM_BRANCH).toEqual(true);
       expect(config.OCO_OMIT_SCOPE).toEqual(true);
       expect(config.OCO_REASONING).toEqual(true);
       expect(config.OCO_REASONING_MAX_TOKENS).toEqual(2048);
+      expect(config.OCO_OLLAMA_THINK).toEqual(false);
     });
+
+    it.each([
+      ['FALSE', 'true', false],
+      ['off', 'false', false],
+      ['off', 'true', true]
+    ])(
+      'should resolve hook auto-uncomment from shell %s and global %s',
+      async (shellValue, globalValue, expected) => {
+        globalConfigFile = await generateConfig('.opencommit', {
+          OCO_HOOK_AUTO_UNCOMMENT: globalValue
+        });
+        process.env.OCO_HOOK_AUTO_UNCOMMENT = shellValue;
+
+        const config = getConfig({ globalPath: globalConfigFile.filePath });
+
+        expect(config.OCO_HOOK_AUTO_UNCOMMENT).toBe(expected);
+      }
+    );
 
     it('should handle custom HTTP headers correctly', async () => {
       globalConfigFile = await generateConfig('.opencommit', {
         OCO_API_CUSTOM_HEADERS: '{"X-Global-Header": "global-value"}'
       });
 
-      envConfigFile = await generateConfig('.env', {
-        OCO_API_CUSTOM_HEADERS:
-          '{"Authorization": "Bearer token123", "X-Custom-Header": "test-value"}'
-      });
+      process.env.OCO_API_CUSTOM_HEADERS =
+        '{"Authorization": "Bearer token123", "X-Custom-Header": "test-value"}';
 
-      const config = getConfig({
-        globalPath: globalConfigFile.filePath,
-        envPath: envConfigFile.filePath
-      });
+      const config = getConfig({ globalPath: globalConfigFile.filePath });
 
       expect(config).not.toEqual(null);
       expect(config.OCO_API_CUSTOM_HEADERS).toEqual({
@@ -187,21 +273,16 @@ describe('config', () => {
       expect(config.OCO_LANGUAGE).toEqual('es');
     });
 
-    it('should override global config with null values in local .env', async () => {
+    it('should override global config with null values in the shell', async () => {
       globalConfigFile = await generateConfig('.opencommit', {
         OCO_API_KEY: 'global-key',
         OCO_MODEL: 'gpt-4',
         OCO_LANGUAGE: 'es'
       });
 
-      envConfigFile = await generateConfig('.env', {
-        OCO_API_KEY: 'null'
-      });
+      process.env.OCO_API_KEY = 'null';
 
-      const config = getConfig({
-        globalPath: globalConfigFile.filePath,
-        envPath: envConfigFile.filePath
-      });
+      const config = getConfig({ globalPath: globalConfigFile.filePath });
 
       expect(config).not.toEqual(null);
       expect(config.OCO_API_KEY).toEqual(null);
@@ -234,6 +315,191 @@ describe('config', () => {
       expect(existsSync(globalConfigFile.filePath)).toBe(false);
     });
 
+    it.each([
+      ['openrouter', 'openai/gpt-6-luna'],
+      ['anthropic', 'claude-sonnet-4-6'],
+      ['llamacpp', '']
+    ])(
+      'uses the %s default model on a fresh installation',
+      async (provider, model) => {
+        globalConfigFile = await generateConfig('.opencommit', {});
+        rmSync(globalConfigFile.filePath);
+        process.env.OCO_AI_PROVIDER = provider;
+
+        expect(
+          getConfig({ globalPath: globalConfigFile.filePath }).OCO_MODEL
+        ).toBe(model);
+      }
+    );
+
+    it('uses the saved provider default when an existing config omits its model', async () => {
+      globalConfigFile = await generateConfig('.opencommit', {
+        OCO_AI_PROVIDER: 'openrouter'
+      });
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath }).OCO_MODEL
+      ).toBe('openai/gpt-6-luna');
+    });
+
+    it.each(['', '   ', 'null', 'undefined'])(
+      'keeps the saved provider when the shell provider is %j',
+      async (provider) => {
+        globalConfigFile = await generateConfig('.opencommit', {
+          OCO_AI_PROVIDER: 'openrouter',
+          OCO_API_KEY: 'test-gateway-key'
+        });
+        process.env.OCO_AI_PROVIDER = provider;
+
+        expect(
+          getConfig({ globalPath: globalConfigFile.filePath })
+        ).toMatchObject({
+          OCO_AI_PROVIDER: 'openrouter',
+          OCO_API_KEY: 'test-gateway-key',
+          OCO_MODEL: 'openai/gpt-6-luna'
+        });
+      }
+    );
+
+    it('uses the gateway default when the saved local provider has no model', async () => {
+      globalConfigFile = await generateConfig('.opencommit', {
+        OCO_AI_PROVIDER: 'llamacpp',
+        OCO_MODEL: ''
+      });
+      process.env.OCO_AI_PROVIDER = 'openrouter';
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath }).OCO_MODEL
+      ).toBe('openai/gpt-6-luna');
+    });
+
+    it.each(['openai', 'openrouter'])(
+      'applies a shell provider of %s without changing the global config',
+      async (provider) => {
+        globalConfigFile = await generateConfig('.opencommit', {});
+        const savedConfig = [
+          'OCO_AI_PROVIDER=openai',
+          'OCO_API_KEY=global-key',
+          'OCO_API_URL=https://global.example/v1',
+          'OCO_API_CUSTOM_HEADERS={"X-Provider":"global"}',
+          'OCO_MODEL=saved-model',
+          'OCO_LANGUAGE=fr'
+        ].join('\n');
+        writeFileSync(globalConfigFile.filePath, savedConfig);
+        Object.assign(process.env, {
+          OCO_AI_PROVIDER: provider,
+          OCO_API_KEY: 'local-key'
+        });
+
+        const config = getConfig({ globalPath: globalConfigFile.filePath });
+
+        expect(config).toMatchObject({
+          OCO_AI_PROVIDER: provider,
+          OCO_API_KEY: 'local-key',
+          OCO_MODEL: 'saved-model',
+          OCO_LANGUAGE: 'fr'
+        });
+        if (provider === 'openai') {
+          expect(config.OCO_API_URL).toBe('https://global.example/v1');
+          expect(config.OCO_API_CUSTOM_HEADERS).toEqual({
+            'X-Provider': 'global'
+          });
+        } else {
+          expect(config.OCO_API_URL).toBeUndefined();
+          expect(config.OCO_API_CUSTOM_HEADERS).toBeUndefined();
+        }
+        expect(readFileSync(globalConfigFile.filePath, 'utf8')).toBe(
+          savedConfig
+        );
+      }
+    );
+
+    it.each([
+      {
+        name: 'uses only the selected provider legacy values',
+        overrides: {},
+        apiKey: 'test-legacy-anthropic-key',
+        apiUrl: 'https://legacy-anthropic.example'
+      },
+      {
+        name: 'prefers modern values',
+        overrides: {
+          OCO_API_KEY: 'test-modern-anthropic-key',
+          OCO_API_URL: 'https://modern-anthropic.example'
+        },
+        apiKey: 'test-modern-anthropic-key',
+        apiUrl: 'https://modern-anthropic.example'
+      },
+      {
+        name: 'preserves explicit blank values',
+        overrides: { OCO_API_KEY: '', OCO_API_URL: '' },
+        apiKey: '',
+        apiUrl: ''
+      }
+    ])(
+      '$name for a shell provider override',
+      async ({ overrides, apiKey, apiUrl }) => {
+        globalConfigFile = await generateConfig('.opencommit', {
+          OCO_AI_PROVIDER: 'openai',
+          OCO_API_KEY: 'test-global-openai-key',
+          OCO_API_URL: 'https://global-openai.example',
+          OCO_OPENAI_API_KEY: 'test-legacy-openai-key',
+          OCO_OPENAI_BASE_PATH: 'https://legacy-openai.example',
+          OCO_ANTHROPIC_API_KEY: 'test-legacy-anthropic-key',
+          OCO_ANTHROPIC_BASE_PATH: 'https://legacy-anthropic.example'
+        });
+        const savedConfig = readFileSync(globalConfigFile.filePath, 'utf8');
+        Object.assign(process.env, {
+          OCO_AI_PROVIDER: 'anthropic',
+          ...overrides
+        });
+
+        const config = getConfig({ globalPath: globalConfigFile.filePath });
+
+        expect(config.OCO_API_KEY).toBe(apiKey);
+        expect(config.OCO_API_URL).toBe(apiUrl);
+        expect(process.env.OCO_ANTHROPIC_API_KEY).toBeUndefined();
+        expect(process.env.OCO_OPENAI_API_KEY).toBeUndefined();
+        expect(readFileSync(globalConfigFile.filePath, 'utf8')).toBe(
+          savedConfig
+        );
+      }
+    );
+
+    it('combines matching provider settings in priority order', async () => {
+      globalConfigFile = await prepareFile(
+        '.opencommit',
+        [
+          'OCO_AI_PROVIDER=openrouter',
+          'OCO_API_KEY=test-global-gateway-key',
+          'OCO_API_CUSTOM_HEADERS={"X-Provider":"global"}'
+        ].join('\n')
+      );
+      Object.assign(process.env, {
+        OCO_AI_PROVIDER: 'openrouter',
+        OCO_API_KEY: 'test-shell-gateway-key'
+      });
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath })
+      ).toMatchObject({
+        OCO_AI_PROVIDER: 'openrouter',
+        OCO_API_KEY: 'test-shell-gateway-key',
+        OCO_API_CUSTOM_HEADERS: { 'X-Provider': 'global' }
+      });
+    });
+
+    it('keeps an explicitly empty local model', async () => {
+      globalConfigFile = await generateConfig('.opencommit', {
+        OCO_AI_PROVIDER: 'llamacpp',
+        OCO_MODEL: ''
+      });
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath }).OCO_MODEL
+      ).toBe('');
+    });
+
     it('should not materialize ambient proxy env vars into OCO_PROXY', async () => {
       process.env.HTTPS_PROXY = 'http://127.0.0.1:7890';
 
@@ -248,18 +514,13 @@ describe('config', () => {
       expect(config.OCO_PROXY).toEqual(undefined);
     });
 
-    it('should parse OCO_PROXY=null from local .env as explicit disable', async () => {
+    it('should parse OCO_PROXY=null from the shell as explicit disable', async () => {
       globalConfigFile = await generateConfig('.opencommit', {
         OCO_PROXY: 'http://global-proxy:8080'
       });
-      envConfigFile = await generateConfig('.env', {
-        OCO_PROXY: 'null'
-      });
+      process.env.OCO_PROXY = 'null';
 
-      const config = getConfig({
-        globalPath: globalConfigFile.filePath,
-        envPath: envConfigFile.filePath
-      });
+      const config = getConfig({ globalPath: globalConfigFile.filePath });
 
       expect(config.OCO_PROXY).toEqual(null);
     });
@@ -272,7 +533,7 @@ describe('config', () => {
       rmSync(globalConfigFile.filePath);
     });
 
-    it('should create .opencommit file with DEFAULT CONFIG if it does not exist on first setConfig run', async () => {
+    it('creates the global file and applies defaults on the first setConfig call', async () => {
       const isGlobalConfigFileExist = existsSync(globalConfigFile.filePath);
       expect(isGlobalConfigFileExist).toBe(false);
 
@@ -283,8 +544,214 @@ describe('config', () => {
 
       const fileContent = readFileSync(globalConfigFile.filePath, 'utf8');
       expect(fileContent).toContain('OCO_API_KEY=persisted-key_1');
-      Object.entries(DEFAULT_CONFIG).forEach(([key, value]) => {
-        expect(fileContent).toContain(`${key}=${value}`);
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath })
+      ).toMatchObject(DEFAULT_CONFIG);
+    });
+
+    it('lets only the owner access a new and an existing global file', () => {
+      const { filePath } = globalConfigFile;
+      const setKey = () =>
+        setConfig([[CONFIG_KEYS.OCO_API_KEY, 'test-key']], filePath);
+
+      setKey();
+      expect(statSync(filePath).mode & 0o777).toBe(0o600);
+
+      chmodSync(filePath, 0o644);
+      setKey();
+      expect(statSync(filePath).mode & 0o777).toBe(0o600);
+    });
+
+    it('uses the provider default after setting a provider and key on a fresh installation', async () => {
+      setConfig(
+        [
+          [CONFIG_KEYS.OCO_AI_PROVIDER, 'openrouter'],
+          [CONFIG_KEYS.OCO_API_KEY, 'test-key']
+        ],
+        globalConfigFile.filePath
+      );
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath }).OCO_MODEL
+      ).toBe('openai/gpt-6-luna');
+    });
+
+    it('drops the old provider transport and preserves the saved model and unrelated settings', async () => {
+      globalConfigFile = await generateConfig('.opencommit', {
+        OCO_AI_PROVIDER: 'ollama',
+        OCO_API_URL: 'http://127.0.0.1:11434',
+        OCO_API_CUSTOM_HEADERS: '{"Authorization":"Bearer old-key"}',
+        OCO_MODEL: 'saved-model',
+        OCO_LANGUAGE: 'fr'
+      });
+      process.env.OCO_API_URL = 'https://temporary.example/v1';
+      process.env.OCO_API_CUSTOM_HEADERS = '{"X-Temporary":"yes"}';
+      process.env.OCO_MODEL = 'temporary-model';
+      process.env.OCO_LANGUAGE = 'en';
+
+      setConfig(
+        [
+          [CONFIG_KEYS.OCO_AI_PROVIDER, 'openrouter'],
+          [CONFIG_KEYS.OCO_API_KEY, 'test-key']
+        ],
+        globalConfigFile.filePath
+      );
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath })
+      ).toMatchObject({
+        OCO_API_URL: 'https://temporary.example/v1',
+        OCO_API_CUSTOM_HEADERS: { 'X-Temporary': 'yes' },
+        OCO_MODEL: 'temporary-model',
+        OCO_LANGUAGE: 'en'
+      });
+
+      delete process.env.OCO_API_URL;
+      delete process.env.OCO_API_CUSTOM_HEADERS;
+      delete process.env.OCO_MODEL;
+      delete process.env.OCO_LANGUAGE;
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath })
+      ).toMatchObject({
+        OCO_AI_PROVIDER: 'openrouter',
+        OCO_API_KEY: 'test-key',
+        OCO_API_URL: undefined,
+        OCO_API_CUSTOM_HEADERS: undefined,
+        OCO_MODEL: 'saved-model',
+        OCO_LANGUAGE: 'fr'
+      });
+    });
+
+    it('keeps an explicit new endpoint, headers, and model when changing providers', async () => {
+      globalConfigFile = await generateConfig('.opencommit', {
+        OCO_AI_PROVIDER: 'ollama',
+        OCO_API_URL: 'http://127.0.0.1:11434'
+      });
+
+      setConfig(
+        [
+          [CONFIG_KEYS.OCO_API_URL, 'https://new.example/v1'],
+          [CONFIG_KEYS.OCO_API_CUSTOM_HEADERS, '{"X-Provider":"new"}'],
+          [CONFIG_KEYS.OCO_MODEL, 'new-model'],
+          [CONFIG_KEYS.OCO_AI_PROVIDER, 'openrouter']
+        ],
+        globalConfigFile.filePath
+      );
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath })
+      ).toMatchObject({
+        OCO_AI_PROVIDER: 'openrouter',
+        OCO_API_URL: 'https://new.example/v1',
+        OCO_API_CUSTOM_HEADERS: { 'X-Provider': 'new' },
+        OCO_MODEL: 'new-model'
+      });
+    });
+
+    it.each([
+      [CONFIG_KEYS.OCO_API_KEY, 'test-repository-key', 'test-repository-key'],
+      [
+        CONFIG_KEYS.OCO_API_URL,
+        'https://new.example/v1',
+        'https://new.example/v1'
+      ],
+      [
+        CONFIG_KEYS.OCO_API_CUSTOM_HEADERS,
+        '{"X-Provider":"new"}',
+        { 'X-Provider': 'new' }
+      ]
+    ])(
+      'requires a target provider for a global %s write from a repository with a different provider',
+      async (key, value, expected) => {
+        globalConfigFile = await generateConfig('.opencommit', {
+          OCO_AI_PROVIDER: 'openai',
+          OCO_API_KEY: 'test-global-key',
+          OCO_API_URL: 'https://global.example/v1',
+          OCO_API_CUSTOM_HEADERS: '{"X-Provider":"global"}'
+        });
+        process.env.OCO_AI_PROVIDER = 'openrouter';
+        const path = globalConfigFile.filePath;
+        const original = readFileSync(path, 'utf8');
+
+        expect(() => setConfig([[key, value]], path)).toThrow(
+          'OCO_AI_PROVIDER'
+        );
+        expect(readFileSync(path, 'utf8')).toBe(original);
+
+        setConfig(
+          [
+            [CONFIG_KEYS.OCO_AI_PROVIDER, 'openai'],
+            [key, value]
+          ],
+          path
+        );
+        delete process.env.OCO_AI_PROVIDER;
+        expect(getConfig({ globalPath: path })[key]).toEqual(expected);
+      }
+    );
+
+    it('requires a new key when switching the saved provider', async () => {
+      globalConfigFile = await generateConfig('.opencommit', {
+        OCO_AI_PROVIDER: 'openai',
+        OCO_API_KEY: 'old-provider-key'
+      });
+      process.env.OCO_API_KEY = 'temporary-key';
+
+      setConfig(
+        [[CONFIG_KEYS.OCO_AI_PROVIDER, 'openrouter']],
+        globalConfigFile.filePath
+      );
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath }).OCO_API_KEY
+      ).toBe('temporary-key');
+      delete process.env.OCO_API_KEY;
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath }).OCO_API_KEY
+      ).toBeUndefined();
+      expect(readFileSync(globalConfigFile.filePath, 'utf8')).not.toContain(
+        'old-provider-key'
+      );
+    });
+
+    it.each([
+      {
+        name: 'keeps the key of a removed provider with its replacement URL',
+        changes: {
+          OCO_AI_PROVIDER: 'openai',
+          OCO_API_URL: 'https://router.requesty.ai/v1'
+        },
+        apiKey: 'test-gateway-key'
+      },
+      {
+        name: 'drops the key of a removed provider without a URL',
+        changes: { OCO_AI_PROVIDER: 'openai' },
+        apiKey: undefined
+      },
+      {
+        name: 'drops the key of a removed provider for another provider',
+        changes: {
+          OCO_AI_PROVIDER: 'anthropic',
+          OCO_API_URL: 'https://anthropic.example'
+        },
+        apiKey: undefined
+      }
+    ])('$name', async ({ changes, apiKey }) => {
+      globalConfigFile = await generateConfig('.opencommit', {
+        OCO_AI_PROVIDER: 'requesty',
+        OCO_API_KEY: 'test-gateway-key',
+        OCO_API_URL: 'https://old-gateway.example/v1'
+      });
+
+      setConfig(Object.entries(changes), globalConfigFile.filePath);
+
+      expect(
+        getConfig({ globalPath: globalConfigFile.filePath })
+      ).toMatchObject({
+        OCO_API_URL: undefined,
+        ...changes,
+        OCO_API_KEY: apiKey
       });
     });
 
@@ -325,11 +792,15 @@ describe('config', () => {
       await setConfig(
         [
           [CONFIG_KEYS.OCO_TOKENS_MAX_INPUT, '8192'],
+          [CONFIG_KEYS.OCO_HOOK_AUTO_UNCOMMENT, 'true'],
           [CONFIG_KEYS.OCO_DESCRIPTION, 'true'],
           [CONFIG_KEYS.OCO_EMOJI_POSITION_BEFORE_DESCRIPTION, 'true'],
+          [CONFIG_KEYS.OCO_EMOJI_FULL_SPEC, 'true'],
+          [CONFIG_KEYS.OCO_TICKET_FROM_BRANCH, 'true'],
           [CONFIG_KEYS.OCO_ONE_LINE_COMMIT, 'false'],
           [CONFIG_KEYS.OCO_REASONING, 'true'],
-          [CONFIG_KEYS.OCO_REASONING_MAX_TOKENS, '1024']
+          [CONFIG_KEYS.OCO_REASONING_MAX_TOKENS, '1024'],
+          [CONFIG_KEYS.OCO_OLLAMA_THINK, 'false']
         ],
         globalConfigFile.filePath
       );
@@ -338,11 +809,15 @@ describe('config', () => {
         globalPath: globalConfigFile.filePath
       });
       expect(config.OCO_TOKENS_MAX_INPUT).toEqual(8192);
+      expect(config.OCO_HOOK_AUTO_UNCOMMENT).toBe(true);
       expect(config.OCO_DESCRIPTION).toEqual(true);
       expect(config.OCO_EMOJI_POSITION_BEFORE_DESCRIPTION).toEqual(true);
+      expect(config.OCO_EMOJI_FULL_SPEC).toEqual(true);
+      expect(config.OCO_TICKET_FROM_BRANCH).toEqual(true);
       expect(config.OCO_ONE_LINE_COMMIT).toEqual(false);
       expect(config.OCO_REASONING).toEqual(true);
       expect(config.OCO_REASONING_MAX_TOKENS).toEqual(1024);
+      expect(config.OCO_OLLAMA_THINK).toEqual(false);
     });
 
     it('should throw an error for unsupported config keys', async () => {
@@ -446,6 +921,22 @@ describe('config', () => {
             configValidators[CONFIG_KEYS.OCO_REASONING_MAX_TOKENS](val)
           ).toThrow('process.exit(1)');
           expect(exit).toHaveBeenCalledWith(1);
+        }
+      } finally {
+        exit.mockRestore();
+      }
+    });
+  });
+  describe('OCO_AI_PROVIDER validator', () => {
+    it('accepts every provider in OCO_AI_PROVIDER_ENUM', () => {
+      const exit = jest.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new Error(`process.exit(${code})`);
+      });
+      try {
+        for (const provider of Object.values(OCO_AI_PROVIDER_ENUM)) {
+          expect(configValidators[CONFIG_KEYS.OCO_AI_PROVIDER](provider)).toBe(
+            provider
+          );
         }
       } finally {
         exit.mockRestore();

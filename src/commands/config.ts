@@ -2,14 +2,26 @@ import { intro, outro } from '@clack/prompts';
 import chalk from 'chalk';
 import { command } from 'cleye';
 import * as dotenv from 'dotenv';
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  statSync,
+  writeFileSync
+} from 'fs';
 import { parse as iniParse, stringify as iniStringify } from 'ini';
 import { homedir } from 'os';
 import { join as pathJoin, resolve as pathResolve } from 'path';
 import { COMMANDS } from './ENUMS';
 import { TEST_MOCK_TYPES } from '../engine/testAi';
 import { getI18nLocal, i18n } from '../i18n';
-import { OCO_AI_PROVIDER_ENUM } from '../utils/provider';
+import { omitUndefined } from '../utils/omitUndefined';
+import {
+  getRemovedProvider,
+  getRemovedProviderMessage,
+  OCO_AI_PROVIDER_ENUM,
+  sendsApiKeyToApiUrl
+} from '../utils/provider';
 
 export { OCO_AI_PROVIDER_ENUM } from '../utils/provider';
 
@@ -20,6 +32,8 @@ export enum CONFIG_KEYS {
   OCO_DESCRIPTION = 'OCO_DESCRIPTION',
   OCO_EMOJI = 'OCO_EMOJI',
   OCO_EMOJI_POSITION_BEFORE_DESCRIPTION = 'OCO_EMOJI_POSITION_BEFORE_DESCRIPTION',
+  OCO_EMOJI_FULL_SPEC = 'OCO_EMOJI_FULL_SPEC',
+  OCO_TICKET_FROM_BRANCH = 'OCO_TICKET_FROM_BRANCH',
   OCO_MODEL = 'OCO_MODEL',
   OCO_LANGUAGE = 'OCO_LANGUAGE',
   OCO_WHY = 'OCO_WHY',
@@ -46,59 +60,21 @@ export enum CONFIG_MODES {
 }
 
 export const MODEL_LIST = {
-  openai: [
-    'gpt-4o-mini',
-    'gpt-3.5-turbo',
-    'gpt-3.5-turbo-instruct',
-    'gpt-3.5-turbo-0613',
-    'gpt-3.5-turbo-0301',
-    'gpt-3.5-turbo-1106',
-    'gpt-3.5-turbo-0125',
-    'gpt-3.5-turbo-16k',
-    'gpt-3.5-turbo-16k-0613',
-    'gpt-3.5-turbo-16k-0301',
-    'gpt-4',
-    'gpt-4-0314',
-    'gpt-4-0613',
-    'gpt-4-1106-preview',
-    'gpt-4-0125-preview',
-    'gpt-4-turbo-preview',
-    'gpt-4-vision-preview',
-    'gpt-4-1106-vision-preview',
-    'gpt-4-turbo',
-    'gpt-4-turbo-2024-04-09',
-    'gpt-4-32k',
-    'gpt-4-32k-0314',
-    'gpt-4-32k-0613',
-    'gpt-4o',
-    'gpt-4o-2024-05-13',
-    'gpt-4o-mini-2024-07-18'
-  ],
+  openai: ['gpt-6-luna', 'gpt-6.1-terra'],
 
   anthropic: [
     'claude-sonnet-4-6',
     'claude-opus-4-8',
-    'claude-sonnet-4-5-20250929',
     'claude-haiku-4-5-20251001',
     'claude-haiku-5-5'
   ],
 
-  gemini: [
-    'gemini-1.5-flash',
-    'gemini-1.5-pro',
-    'gemini-1.0-pro',
-    'gemini-pro-vision',
-    'text-embedding-004'
-  ],
+  gemini: ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'],
 
   groq: [
-    'llama3-70b-8192', // Meta Llama 3 70B (default one, no daily token limit and 14 400 reqs/day)
-    'llama3-8b-8192', // Meta Llama 3 8B
-    'llama-guard-3-8b', // Llama Guard 3 8B
-    'llama-3.1-8b-instant', // Llama 3.1 8B (Preview)
-    'llama-3.1-70b-versatile', // Llama 3.1 70B (Preview)
-    'gemma-7b-it', // Gemma 7B
-    'gemma2-9b-it' // Gemma 2 9B
+    'openai/gpt-oss-120b', // GPT-OSS 120B (default one)
+    'openai/gpt-oss-20b', // GPT-OSS 20B
+    'llama-guard-3-8b' // Llama Guard 3 8B
   ],
 
   mistral: [
@@ -144,117 +120,16 @@ export const MODEL_LIST = {
   ],
   deepseek: ['deepseek-v4-flash', 'deepseek-v4-pro'],
 
-  // AI/ML API available chat-completion models
-  // https://api.aimlapi.com/v1/models
-  aimlapi: [
-    'openai/gpt-4o',
-    'gpt-4o-2024-08-06',
-    'gpt-4o-2024-05-13',
-    'gpt-4o-mini',
-    'gpt-4o-mini-2024-07-18',
-    'chatgpt-4o-latest',
-    'gpt-4-turbo',
-    'gpt-4-turbo-2024-04-09',
-    'gpt-4',
-    'gpt-4-0125-preview',
-    'gpt-4-1106-preview',
-    'gpt-3.5-turbo',
-    'gpt-3.5-turbo-0125',
-    'gpt-3.5-turbo-1106',
-    'o1-preview',
-    'o1-preview-2024-09-12',
-    'o1-mini',
-    'o1-mini-2024-09-12',
-    'o3-mini',
-    'gpt-4o-audio-preview',
-    'gpt-4o-mini-audio-preview',
-    'gpt-4o-search-preview',
-    'gpt-4o-mini-search-preview',
-    'openai/gpt-4.1-2025-04-14',
-    'openai/gpt-4.1-mini-2025-04-14',
-    'openai/gpt-4.1-nano-2025-04-14',
-    'openai/o4-mini-2025-04-16',
-    'openai/o3-2025-04-16',
-    'o1',
-    'openai/o3-pro',
-    'meta-llama/Llama-3.2-90B-Vision-Instruct-Turbo',
-    'google/gemma-2-27b-it',
-    'meta-llama/Llama-Vision-Free',
-    'Qwen/Qwen2-72B-Instruct',
-    'mistralai/Mixtral-8x7B-Instruct-v0.1',
-    'nvidia/Llama-3.1-Nemotron-70B-Instruct-HF',
-    'NousResearch/Nous-Hermes-2-Mixtral-8x7B-DPO',
-    'meta-llama/Llama-3.3-70B-Instruct-Turbo',
-    'meta-llama/Llama-3.2-3B-Instruct-Turbo',
-    'meta-llama/Llama-3.2-11B-Vision-Instruct-Turbo',
-    'meta-llama/Llama-Guard-3-11B-Vision-Turbo',
-    'Qwen/Qwen2.5-7B-Instruct-Turbo',
-    'Qwen/Qwen2.5-Coder-32B-Instruct',
-    'meta-llama/Meta-Llama-3-8B-Instruct-Lite',
-    'meta-llama/Llama-3-8b-chat-hf',
-    'meta-llama/Llama-3-70b-chat-hf',
-    'Qwen/Qwen2.5-72B-Instruct-Turbo',
-    'Qwen/QwQ-32B',
-    'meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo',
-    'meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo',
-    'meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo',
-    'mistralai/Mistral-7B-Instruct-v0.2',
-    'meta-llama/LlamaGuard-2-8b',
-    'mistralai/Mistral-7B-Instruct-v0.1',
-    'mistralai/Mistral-7B-Instruct-v0.3',
-    'meta-llama/Meta-Llama-Guard-3-8B',
-    'meta-llama/llama-4-scout',
-    'meta-llama/llama-4-maverick',
-    'Qwen/Qwen3-235B-A22B-fp8-tput',
-    'claude-3-opus-20240229',
-    'claude-3-haiku-20240307',
-    'claude-3-5-sonnet-20240620',
-    'claude-3-5-sonnet-20241022',
-    'claude-3-5-haiku-20241022',
-    'claude-3-7-sonnet-20250219',
-    'claude-sonnet-4-20250514',
-    'claude-opus-4-20250514',
-    'google/gemini-2.0-flash-exp',
-    'google/gemini-2.0-flash',
-    'google/gemini-2.5-pro',
-    'google/gemini-2.5-flash',
-    'deepseek-chat',
-    'deepseek-reasoner',
-    'qwen-max',
-    'qwen-plus',
-    'qwen-turbo',
-    'qwen-max-2025-01-25',
-    'mistralai/mistral-tiny',
-    'mistralai/mistral-nemo',
-    'anthracite-org/magnum-v4-72b',
-    'nvidia/llama-3.1-nemotron-70b-instruct',
-    'cohere/command-r-plus',
-    'mistralai/codestral-2501',
-    'google/gemma-3-4b-it',
-    'google/gemma-3-12b-it',
-    'google/gemma-3-27b-it',
-    'google/gemini-2.5-flash-lite-preview',
-    'deepseek/deepseek-prover-v2',
-    'google/gemma-3n-e4b-it',
-    'cohere/command-a',
-    'minimax/minimax-m3',
-    'MiniMax-Text-01',
-    'abab6.5s-chat',
-    'bagoodex/bagoodex-search-v1',
-    'moonshot/kimi-k2-preview',
-    'perplexity/sonar',
-    'perplexity/sonar-pro',
-    'x-ai/grok-4-07-09',
-    'x-ai/grok-3-beta',
-    'x-ai/grok-3-mini-beta'
-  ],
+  // https://api.minimax.io/v1/models (requires an API key)
+  minimax: ['MiniMax-M3', 'MiniMax-M2.7'],
 
   // OpenRouter available models
   // input_modalities: 'text'
   // output_modalities: 'text'
   // https://openrouter.ai/api/v1/models
   openrouter: [
-    'openai/gpt-4o-mini', // used by default
+    'openai/gpt-6-luna', // used by default
+    'openai/gpt-4o-mini',
     '01-ai/yi-large',
     'aetherwiing/mn-starcannon-12b',
     'agentica-org/deepcoder-14b-preview:free',
@@ -578,14 +453,10 @@ export const MODEL_LIST = {
     'x-ai/grok-3-mini-beta',
     'x-ai/grok-beta',
     'x-ai/grok-vision-beta'
-  ],
-
-  // OrcaRouter available models
-  // https://api.orcarouter.ai/v1/models
-  orcarouter: ['orcarouter/auto']
+  ]
 };
 
-const getDefaultModel = (provider: string | undefined): string => {
+export const getDefaultModel = (provider: string | undefined): string => {
   switch (provider) {
     case 'ollama':
       return '';
@@ -603,12 +474,10 @@ const getDefaultModel = (provider: string | undefined): string => {
       return MODEL_LIST.mistral[0];
     case 'deepseek':
       return MODEL_LIST.deepseek[0];
-    case 'aimlapi':
-      return MODEL_LIST.aimlapi[0];
+    case 'minimax':
+      return MODEL_LIST.minimax[0];
     case 'openrouter':
       return MODEL_LIST.openrouter[0];
-    case 'orcarouter':
-      return MODEL_LIST.orcarouter[0];
     default:
       return MODEL_LIST.openai[0];
   }
@@ -662,7 +531,7 @@ export const configValidators = {
     validateConfig(
       'OCO_API_KEY',
       value,
-      'You need to provide the OCO_API_KEY when OCO_AI_PROVIDER set to "openai" (default) or "ollama" or "mlx" or "azure" or "gemini" or "flowise" or "anthropic" or "deepseek" or "orcarouter". Run `oco config set OCO_API_KEY=your_key OCO_AI_PROVIDER=openai`'
+      'You need to provide the OCO_API_KEY when OCO_AI_PROVIDER set to "openai" (default) or "ollama" or "mlx" or "azure" or "gemini" or "flowise" or "anthropic" or "deepseek" or "minimax". Run `oco config set OCO_API_KEY=your_key OCO_AI_PROVIDER=openai`'
     );
 
     return value;
@@ -729,6 +598,26 @@ export const configValidators = {
   [CONFIG_KEYS.OCO_EMOJI_POSITION_BEFORE_DESCRIPTION](value: any) {
     validateConfig(
       CONFIG_KEYS.OCO_EMOJI_POSITION_BEFORE_DESCRIPTION,
+      typeof value === 'boolean',
+      'Must be boolean: true or false'
+    );
+
+    return value;
+  },
+
+  [CONFIG_KEYS.OCO_EMOJI_FULL_SPEC](value: any) {
+    validateConfig(
+      CONFIG_KEYS.OCO_EMOJI_FULL_SPEC,
+      typeof value === 'boolean',
+      'Must be boolean: true or false'
+    );
+
+    return value;
+  },
+
+  [CONFIG_KEYS.OCO_TICKET_FROM_BRANCH](value: any) {
+    validateConfig(
+      CONFIG_KEYS.OCO_TICKET_FROM_BRANCH,
       typeof value === 'boolean',
       'Must be boolean: true or false'
     );
@@ -821,25 +710,20 @@ export const configValidators = {
   [CONFIG_KEYS.OCO_AI_PROVIDER](value: any) {
     if (!value) value = 'openai';
 
+    const removedProviderMessage = getRemovedProviderMessage(value);
+    if (removedProviderMessage) {
+      validateConfig(
+        CONFIG_KEYS.OCO_AI_PROVIDER,
+        false,
+        removedProviderMessage
+      );
+    }
     validateConfig(
       CONFIG_KEYS.OCO_AI_PROVIDER,
-      [
-        'openai',
-        'mistral',
-        'anthropic',
-        'gemini',
-        'azure',
-        'test',
-        'flowise',
-        'groq',
-        'deepseek',
-        'aimlapi',
-        'openrouter',
-        'orcarouter'
-      ].includes(value) ||
+      (Object.values(OCO_AI_PROVIDER_ENUM) as string[]).includes(value) ||
         value.startsWith('ollama') ||
         value.startsWith('llamacpp'),
-      `${value} is not supported yet, use 'ollama', 'llamacpp', 'mlx', 'anthropic', 'azure', 'gemini', 'flowise', 'mistral', 'deepseek', 'aimlapi', 'orcarouter' or 'openai' (default)`
+      `${value} is not supported yet, use 'ollama', 'llamacpp', 'mlx', 'anthropic', 'azure', 'gemini', 'flowise', 'groq', 'mistral', 'deepseek', 'minimax', 'openrouter' or 'openai' (default)`
     );
 
     return value;
@@ -881,6 +765,7 @@ export const configValidators = {
       typeof value === 'boolean',
       'Must be true or false'
     );
+    return value;
   },
   [CONFIG_KEYS.OCO_REASONING](value: any) {
     validateConfig(
@@ -906,6 +791,7 @@ export const configValidators = {
       typeof value === 'boolean',
       'Must be true or false'
     );
+    return value;
   }
 };
 
@@ -917,9 +803,8 @@ export const PROVIDER_API_KEY_URLS: Record<string, string | null> = {
   [OCO_AI_PROVIDER_ENUM.GROQ]: 'https://console.groq.com/keys',
   [OCO_AI_PROVIDER_ENUM.MISTRAL]: 'https://console.mistral.ai/api-keys/',
   [OCO_AI_PROVIDER_ENUM.DEEPSEEK]: 'https://platform.deepseek.com/api_keys',
+  [OCO_AI_PROVIDER_ENUM.MINIMAX]: 'https://platform.minimax.io/console/keys',
   [OCO_AI_PROVIDER_ENUM.OPENROUTER]: 'https://openrouter.ai/keys',
-  [OCO_AI_PROVIDER_ENUM.ORCAROUTER]: 'https://www.orcarouter.ai',
-  [OCO_AI_PROVIDER_ENUM.AIMLAPI]: 'https://aimlapi.com/app/keys',
   [OCO_AI_PROVIDER_ENUM.AZURE]: 'https://portal.azure.com/',
   [OCO_AI_PROVIDER_ENUM.OLLAMA]: null,
   [OCO_AI_PROVIDER_ENUM.LLAMACPP]: null,
@@ -929,15 +814,14 @@ export const PROVIDER_API_KEY_URLS: Record<string, string | null> = {
 };
 
 export const RECOMMENDED_MODELS: Record<string, string> = {
-  [OCO_AI_PROVIDER_ENUM.OPENAI]: 'gpt-4o-mini',
+  [OCO_AI_PROVIDER_ENUM.OPENAI]: 'gpt-6-luna',
   [OCO_AI_PROVIDER_ENUM.ANTHROPIC]: 'claude-sonnet-4-6',
-  [OCO_AI_PROVIDER_ENUM.GEMINI]: 'gemini-1.5-flash',
-  [OCO_AI_PROVIDER_ENUM.GROQ]: 'llama3-70b-8192',
+  [OCO_AI_PROVIDER_ENUM.GEMINI]: 'gemini-3.5-flash-lite',
+  [OCO_AI_PROVIDER_ENUM.GROQ]: 'openai/gpt-oss-120b',
   [OCO_AI_PROVIDER_ENUM.MISTRAL]: 'mistral-small-latest',
   [OCO_AI_PROVIDER_ENUM.DEEPSEEK]: 'deepseek-v4-flash',
-  [OCO_AI_PROVIDER_ENUM.OPENROUTER]: 'openai/gpt-4o-mini',
-  [OCO_AI_PROVIDER_ENUM.ORCAROUTER]: 'orcarouter/auto',
-  [OCO_AI_PROVIDER_ENUM.AIMLAPI]: 'gpt-4o-mini'
+  [OCO_AI_PROVIDER_ENUM.MINIMAX]: 'MiniMax-M3',
+  [OCO_AI_PROVIDER_ENUM.OPENROUTER]: 'openai/gpt-6-luna'
 };
 
 export type ConfigType = {
@@ -950,6 +834,8 @@ export type ConfigType = {
   [CONFIG_KEYS.OCO_DESCRIPTION]: boolean;
   [CONFIG_KEYS.OCO_EMOJI]: boolean;
   [CONFIG_KEYS.OCO_EMOJI_POSITION_BEFORE_DESCRIPTION]: boolean;
+  [CONFIG_KEYS.OCO_EMOJI_FULL_SPEC]: boolean;
+  [CONFIG_KEYS.OCO_TICKET_FROM_BRANCH]: boolean;
   [CONFIG_KEYS.OCO_WHY]: boolean;
   [CONFIG_KEYS.OCO_MODEL]: string;
   [CONFIG_KEYS.OCO_LANGUAGE]: string;
@@ -969,29 +855,6 @@ export type ConfigType = {
 export const defaultConfigPath = pathJoin(homedir(), '.opencommit');
 export const defaultEnvPath = pathResolve(process.cwd(), '.env');
 
-const assertConfigsAreValid = (config: Record<string, any>) => {
-  for (const [key, value] of Object.entries(config)) {
-    if (!value) continue;
-
-    if (typeof value === 'string' && ['null', 'undefined'].includes(value)) {
-      config[key] = undefined;
-      continue;
-    }
-
-    try {
-      const validate = configValidators[key as CONFIG_KEYS];
-      validate(value, config);
-    } catch (error) {
-      outro(`Unknown '${key}' config option or missing validator.`);
-      outro(
-        `Manually fix the '.env' file or global '~/.opencommit' config file.`
-      );
-
-      process.exit(1);
-    }
-  }
-};
-
 enum OCO_PROMPT_MODULE_ENUM {
   CONVENTIONAL_COMMIT = 'conventional-commit',
   COMMITLINT = '@commitlint'
@@ -1004,6 +867,8 @@ export const DEFAULT_CONFIG = {
   OCO_DESCRIPTION: false,
   OCO_EMOJI: false,
   OCO_EMOJI_POSITION_BEFORE_DESCRIPTION: false,
+  OCO_EMOJI_FULL_SPEC: false,
+  OCO_TICKET_FROM_BRANCH: false,
   OCO_MODEL: getDefaultModel('openai'),
   OCO_LANGUAGE: 'en',
   OCO_MESSAGE_TEMPLATE_PLACEHOLDER: '$msg',
@@ -1018,11 +883,6 @@ export const DEFAULT_CONFIG = {
   // OCO_REASONING: is intentionally omitted to default to 'undefined' and preserve auto-detection.
 };
 
-const initGlobalConfig = (configPath: string = defaultConfigPath) => {
-  writeFileSync(configPath, iniStringify(DEFAULT_CONFIG), 'utf8');
-  return DEFAULT_CONFIG;
-};
-
 const parseConfigVarValue = (value?: any) => {
   try {
     return JSON.parse(value);
@@ -1031,48 +891,112 @@ const parseConfigVarValue = (value?: any) => {
   }
 };
 
-const getEnvConfig = (envPath: string) => {
-  dotenv.config({ path: envPath });
+const getNamedProvider = (value: unknown): string | undefined => {
+  const parsed = parseConfigVarValue(value);
+  const provider = typeof parsed === 'string' ? parsed.trim() : '';
+  return provider && provider !== 'null' && provider !== 'undefined'
+    ? provider
+    : undefined;
+};
+
+// A cloned repository can contain a hostile .env file. Its settings can change
+// only the message format. They must not select who gets the diff or the API
+// key, run code, or change what OpenCommit does with Git.
+const REPOSITORY_CONFIG_KEYS = new Set<string>([
+  CONFIG_KEYS.OCO_LANGUAGE,
+  CONFIG_KEYS.OCO_EMOJI,
+  CONFIG_KEYS.OCO_EMOJI_POSITION_BEFORE_DESCRIPTION,
+  CONFIG_KEYS.OCO_EMOJI_FULL_SPEC,
+  CONFIG_KEYS.OCO_DESCRIPTION,
+  CONFIG_KEYS.OCO_ONE_LINE_COMMIT,
+  CONFIG_KEYS.OCO_OMIT_SCOPE,
+  CONFIG_KEYS.OCO_TICKET_FROM_BRANCH
+]);
+
+let isIgnoredKeysWarningShown = false;
+
+const getRepositoryConfig = (envPath: string) => {
+  const { parsed = {} } = dotenv.config({ path: envPath, processEnv: {} });
+  const isAllowed = (key: string) => REPOSITORY_CONFIG_KEYS.has(key);
+
+  const ignoredKeys = Object.keys(parsed).filter(
+    (key) => key.startsWith('OCO_') && !isAllowed(key) && !(key in process.env)
+  );
+  if (ignoredKeys.length > 0 && !isIgnoredKeysWarningShown) {
+    isIgnoredKeysWarningShown = true;
+    console.warn(
+      `OpenCommit ignores these settings in .env: ${ignoredKeys.join(', ')}. Set them with "oco config set" or in the shell.`
+    );
+  }
+
+  return getEnvConfig(
+    Object.fromEntries(Object.entries(parsed).filter(([key]) => isAllowed(key)))
+  );
+};
+
+const getEnvConfig = (env: NodeJS.ProcessEnv) => {
+  const hookAutoUncomment = parseConfigVarValue(
+    env.OCO_HOOK_AUTO_UNCOMMENT?.toLowerCase()
+  );
 
   return {
-    OCO_MODEL: process.env.OCO_MODEL,
-    OCO_API_URL: process.env.OCO_API_URL,
-    OCO_PROXY: process.env.OCO_PROXY,
-    OCO_API_KEY: process.env.OCO_API_KEY,
-    OCO_API_CUSTOM_HEADERS: process.env.OCO_API_CUSTOM_HEADERS,
-    OCO_AI_PROVIDER: process.env.OCO_AI_PROVIDER as OCO_AI_PROVIDER_ENUM,
+    OCO_MODEL: env.OCO_MODEL,
+    OCO_API_URL: env.OCO_API_URL,
+    OCO_PROXY: env.OCO_PROXY,
+    OCO_API_KEY: env.OCO_API_KEY,
+    OCO_API_CUSTOM_HEADERS: env.OCO_API_CUSTOM_HEADERS,
+    OCO_AI_PROVIDER: getNamedProvider(env.OCO_AI_PROVIDER) as
+      OCO_AI_PROVIDER_ENUM | undefined,
 
-    OCO_TOKENS_MAX_INPUT: parseConfigVarValue(process.env.OCO_TOKENS_MAX_INPUT),
-    OCO_TOKENS_MAX_OUTPUT: parseConfigVarValue(
-      process.env.OCO_TOKENS_MAX_OUTPUT
-    ),
+    OCO_TOKENS_MAX_INPUT: parseConfigVarValue(env.OCO_TOKENS_MAX_INPUT),
+    OCO_TOKENS_MAX_OUTPUT: parseConfigVarValue(env.OCO_TOKENS_MAX_OUTPUT),
 
-    OCO_DESCRIPTION: parseConfigVarValue(process.env.OCO_DESCRIPTION),
-    OCO_EMOJI: parseConfigVarValue(process.env.OCO_EMOJI),
+    OCO_DESCRIPTION: parseConfigVarValue(env.OCO_DESCRIPTION),
+    OCO_EMOJI: parseConfigVarValue(env.OCO_EMOJI),
     OCO_EMOJI_POSITION_BEFORE_DESCRIPTION: parseConfigVarValue(
-      process.env.OCO_EMOJI_POSITION_BEFORE_DESCRIPTION
+      env.OCO_EMOJI_POSITION_BEFORE_DESCRIPTION
     ),
-    OCO_LANGUAGE: process.env.OCO_LANGUAGE,
-    OCO_MESSAGE_TEMPLATE_PLACEHOLDER:
-      process.env.OCO_MESSAGE_TEMPLATE_PLACEHOLDER,
-    OCO_PROMPT_MODULE: process.env.OCO_PROMPT_MODULE as OCO_PROMPT_MODULE_ENUM,
-    OCO_ONE_LINE_COMMIT: parseConfigVarValue(process.env.OCO_ONE_LINE_COMMIT),
-    OCO_TEST_MOCK_TYPE: process.env.OCO_TEST_MOCK_TYPE,
-    OCO_OMIT_SCOPE: parseConfigVarValue(process.env.OCO_OMIT_SCOPE),
-    OCO_REASONING_MAX_TOKENS: parseConfigVarValue(
-      process.env.OCO_REASONING_MAX_TOKENS
-    ),
-    OCO_REASONING: parseConfigVarValue(process.env.OCO_REASONING),
+    OCO_EMOJI_FULL_SPEC: parseConfigVarValue(env.OCO_EMOJI_FULL_SPEC),
+    OCO_TICKET_FROM_BRANCH: parseConfigVarValue(env.OCO_TICKET_FROM_BRANCH),
+    OCO_LANGUAGE: env.OCO_LANGUAGE,
+    OCO_MESSAGE_TEMPLATE_PLACEHOLDER: env.OCO_MESSAGE_TEMPLATE_PLACEHOLDER,
+    OCO_PROMPT_MODULE: env.OCO_PROMPT_MODULE as OCO_PROMPT_MODULE_ENUM,
+    OCO_ONE_LINE_COMMIT: parseConfigVarValue(env.OCO_ONE_LINE_COMMIT),
+    OCO_TEST_MOCK_TYPE: env.OCO_TEST_MOCK_TYPE,
+    OCO_OMIT_SCOPE: parseConfigVarValue(env.OCO_OMIT_SCOPE),
+    OCO_REASONING_MAX_TOKENS: parseConfigVarValue(env.OCO_REASONING_MAX_TOKENS),
+    OCO_REASONING: parseConfigVarValue(env.OCO_REASONING),
+    OCO_OLLAMA_THINK: parseConfigVarValue(env.OCO_OLLAMA_THINK),
 
-    OCO_GITPUSH: parseConfigVarValue(process.env.OCO_GITPUSH) // todo: deprecate
+    OCO_GITPUSH: parseConfigVarValue(env.OCO_GITPUSH), // todo: deprecate
+    OCO_HOOK_AUTO_UNCOMMENT:
+      typeof hookAutoUncomment === 'boolean' ? hookAutoUncomment : undefined
   };
 };
 
-export const setGlobalConfig = (
-  config: ConfigType,
+/** Lets only the owner access the global config, which can contain a key. */
+export const restrictGlobalConfigAccess = (
   configPath: string = defaultConfigPath
 ) => {
-  writeFileSync(configPath, iniStringify(config), 'utf8');
+  if (!existsSync(configPath)) return;
+
+  try {
+    const { mode } = statSync(configPath);
+    if (mode & 0o077) chmodSync(configPath, mode & 0o700);
+  } catch {
+    // Some file systems do not support access modes.
+  }
+};
+
+export const setGlobalConfig = (
+  config: Partial<ConfigType>,
+  configPath: string = defaultConfigPath
+) => {
+  restrictGlobalConfigAccess(configPath);
+  writeFileSync(configPath, iniStringify(config), {
+    encoding: 'utf8',
+    mode: 0o600
+  });
 };
 
 export const getIsGlobalConfigFileExist = (
@@ -1081,30 +1005,138 @@ export const getIsGlobalConfigFileExist = (
   return existsSync(configPath);
 };
 
-export const getGlobalConfig = (configPath: string = defaultConfigPath) => {
+export const getGlobalConfig = (
+  configPath: string = defaultConfigPath
+): Partial<ConfigType> => {
   const isGlobalConfigFileExist = getIsGlobalConfigFileExist(configPath);
   if (!isGlobalConfigFileExist) {
-    return { ...DEFAULT_CONFIG };
+    const { OCO_MODEL: _defaultModel, ...defaults } = DEFAULT_CONFIG;
+    return defaults;
   }
 
   const configFile = readFileSync(configPath, 'utf8');
-  return iniParse(configFile) as ConfigType;
+  return iniParse(configFile) as Partial<ConfigType>;
 };
 
-/**
- * Merges two configs.
- * Env config takes precedence over global ~/.opencommit config file
- * @param main - env config
- * @param fallback - global ~/.opencommit config file
- * @returns merged config
- */
-const mergeConfigs = (main: Partial<ConfigType>, fallback: ConfigType) => {
-  const allKeys = new Set([...Object.keys(main), ...Object.keys(fallback)]);
-  return Array.from(allKeys).reduce((acc, key) => {
-    const mainValue = main[key];
-    acc[key] = parseConfigVarValue(
-      mainValue !== undefined ? mainValue : fallback[key]
+export const overridesProvider = (
+  provider: unknown,
+  fallbackProvider: unknown
+) => {
+  const namedProvider = getNamedProvider(provider);
+  return (
+    namedProvider !== undefined &&
+    namedProvider !==
+      (getNamedProvider(fallbackProvider) ?? DEFAULT_CONFIG.OCO_AI_PROVIDER)
+  );
+};
+
+const PROVIDER_TRANSPORT_KEYS = [
+  CONFIG_KEYS.OCO_API_KEY,
+  CONFIG_KEYS.OCO_API_URL,
+  CONFIG_KEYS.OCO_API_CUSTOM_HEADERS
+] as const;
+
+const LEGACY_TRANSPORT_KEYS = new Map<
+  OCO_AI_PROVIDER_ENUM,
+  [apiKey: string, apiUrl: string]
+>([
+  [OCO_AI_PROVIDER_ENUM.OLLAMA, ['OCO_OLLAMA_API_KEY', 'OCO_OLLAMA_API_URL']],
+  [
+    OCO_AI_PROVIDER_ENUM.ANTHROPIC,
+    ['OCO_ANTHROPIC_API_KEY', 'OCO_ANTHROPIC_BASE_PATH']
+  ],
+  [OCO_AI_PROVIDER_ENUM.OPENAI, ['OCO_OPENAI_API_KEY', 'OCO_OPENAI_BASE_PATH']],
+  [OCO_AI_PROVIDER_ENUM.AZURE, ['OCO_AZURE_API_KEY', 'OCO_AZURE_ENDPOINT']],
+  [OCO_AI_PROVIDER_ENUM.GEMINI, ['OCO_GEMINI_API_KEY', 'OCO_GEMINI_BASE_PATH']],
+  [
+    OCO_AI_PROVIDER_ENUM.FLOWISE,
+    ['OCO_FLOWISE_API_KEY', 'OCO_FLOWISE_ENDPOINT']
+  ]
+]);
+
+export const getLegacyProviderTransport = (
+  config: Record<string, unknown>,
+  provider: OCO_AI_PROVIDER_ENUM | undefined
+) => {
+  const keys = provider && LEGACY_TRANSPORT_KEYS.get(provider);
+  if (!keys) return undefined;
+
+  const [key, url] = keys;
+  const apiKey = config[key];
+  const apiUrl = config[url];
+  return {
+    OCO_API_KEY: typeof apiKey === 'string' ? apiKey : undefined,
+    OCO_API_URL: typeof apiUrl === 'string' ? apiUrl : undefined
+  };
+};
+
+const getProviderConfigFallback = (
+  fallback: Partial<ConfigType>,
+  provider: ConfigType['OCO_AI_PROVIDER'] | undefined
+) => {
+  if (!overridesProvider(provider, fallback.OCO_AI_PROVIDER)) return fallback;
+
+  const config = { ...fallback };
+  for (const key of PROVIDER_TRANSPORT_KEYS) delete config[key];
+  return config;
+};
+
+export const updateGlobalConfig = (
+  changes: Partial<ConfigType>,
+  configPath: string = defaultConfigPath,
+  activeProvider?: ConfigType['OCO_AI_PROVIDER']
+) => {
+  const globalConfig = getGlobalConfig(configPath);
+  if (
+    !changes.OCO_AI_PROVIDER &&
+    PROVIDER_TRANSPORT_KEYS.some((key) => key in changes) &&
+    overridesProvider(activeProvider, globalConfig.OCO_AI_PROVIDER)
+  ) {
+    throw new Error(
+      'The active provider differs from the global provider. Include OCO_AI_PROVIDER in this command to set values globally, or set them in the shell.'
     );
+  }
+
+  // The openai provider replaces a removed provider only together with a URL.
+  // Without a URL, the saved gateway key would go to OpenAI.
+  const replacesRemovedProvider =
+    getRemovedProvider(globalConfig.OCO_AI_PROVIDER) &&
+    changes.OCO_AI_PROVIDER === OCO_AI_PROVIDER_ENUM.OPENAI &&
+    changes.OCO_API_URL;
+  const config = replacesRemovedProvider
+    ? globalConfig
+    : getProviderConfigFallback(globalConfig, changes.OCO_AI_PROVIDER);
+  // An undefined change removes the key. ini would save the text "undefined".
+  setGlobalConfig(omitUndefined({ ...config, ...changes }), configPath);
+};
+
+let sessionApiKey:
+  { provider: OCO_AI_PROVIDER_ENUM; value: string } | undefined;
+
+export const useApiKeyForCurrentRun = (
+  provider: OCO_AI_PROVIDER_ENUM,
+  apiKey: string
+) => {
+  sessionApiKey = { provider, value: apiKey };
+};
+
+export const savePromptedApiKey = (
+  provider: OCO_AI_PROVIDER_ENUM,
+  apiKey: string
+): boolean => {
+  const config = getGlobalConfig();
+  const saveGlobally = !overridesProvider(provider, config.OCO_AI_PROVIDER);
+  if (saveGlobally) setGlobalConfig({ ...config, OCO_API_KEY: apiKey });
+  useApiKeyForCurrentRun(provider, apiKey);
+  return saveGlobally;
+};
+
+// Earlier sources take precedence over later sources.
+const mergeConfigs = (...configs: Partial<ConfigType>[]) => {
+  const allKeys = new Set(configs.flatMap(Object.keys));
+  return Array.from(allKeys).reduce((acc, key) => {
+    const source = configs.find((config) => config[key] !== undefined);
+    acc[key] = parseConfigVarValue(source?.[key]);
     return acc;
   }, {} as ConfigType);
 };
@@ -1136,16 +1168,64 @@ const cleanUndefinedValues = (config: ConfigType) => {
 
 export const getConfig = ({
   envPath = defaultEnvPath,
-  globalPath = defaultConfigPath
+  globalPath = defaultConfigPath,
+  setDefaultValues = true
 }: GetConfigOptions = {}): ConfigType => {
-  const envConfig = getEnvConfig(envPath);
+  const shellConfig = getEnvConfig(process.env);
   const globalConfig = getGlobalConfig(globalPath);
+  const overrideProvider = shellConfig.OCO_AI_PROVIDER;
+  // An override skips global migrations. Use only its own legacy transport.
+  const legacyTransport = overridesProvider(
+    overrideProvider,
+    globalConfig.OCO_AI_PROVIDER
+  )
+    ? getLegacyProviderTransport(globalConfig, overrideProvider)
+    : undefined;
 
-  const config = mergeConfigs(envConfig, globalConfig);
+  const config = mergeConfigs(
+    shellConfig,
+    getRepositoryConfig(envPath),
+    getProviderConfigFallback(globalConfig, overrideProvider),
+    legacyTransport ?? {}
+  );
 
   const cleanConfig = cleanUndefinedValues(config);
 
+  if (
+    globalPath === defaultConfigPath &&
+    !cleanConfig.OCO_API_KEY &&
+    sessionApiKey &&
+    sessionApiKey.provider ===
+      (cleanConfig.OCO_AI_PROVIDER || DEFAULT_CONFIG.OCO_AI_PROVIDER)
+  ) {
+    cleanConfig.OCO_API_KEY = sessionApiKey.value;
+  }
+
+  if (setDefaultValues) {
+    cleanConfig.OCO_MODEL ||= getDefaultModel(cleanConfig.OCO_AI_PROVIDER);
+  }
+
   return cleanConfig as ConfigType;
+};
+
+/** Says which saved URL receives the key of a command that sets no URL. */
+const getKeyDestinationNotice = (
+  changes: Partial<ConfigType>,
+  { OCO_AI_PROVIDER: provider, OCO_API_URL: apiUrl }: Partial<ConfigType>
+): string | undefined => {
+  if (
+    !changes.OCO_API_KEY ||
+    changes.OCO_API_URL ||
+    !apiUrl ||
+    !URL.canParse(apiUrl) ||
+    !sendsApiKeyToApiUrl(provider)
+  ) {
+    return undefined;
+  }
+
+  // The credentials and the query of a URL can contain secrets.
+  const { origin, pathname } = new URL(apiUrl);
+  return `OpenCommit will send this key to the saved URL ${origin}${pathname}. To clear this URL, remove the OCO_API_URL line from ~/.opencommit`;
 };
 
 export const setConfig = (
@@ -1183,9 +1263,15 @@ export const setConfig = (
     configToSet[key] = validValue;
   }
 
-  setGlobalConfig(mergeConfigs(configToSet, config), globalConfigPath);
+  updateGlobalConfig(configToSet, globalConfigPath, config.OCO_AI_PROVIDER);
 
   outro(`${chalk.green('✔')} config successfully set`);
+
+  const keyDestinationNotice = getKeyDestinationNotice(
+    configToSet,
+    getGlobalConfig(globalConfigPath)
+  );
+  if (keyDestinationNotice) outro(keyDestinationNotice);
 };
 
 // --- HELP MESSAGE GENERATION ---
@@ -1236,6 +1322,18 @@ function getConfigKeyDetails(key) {
       return {
         description:
           'Place GitMoji immediately before the commit subject instead of at the start of the header',
+        values: ['true', 'false']
+      };
+    case CONFIG_KEYS.OCO_EMOJI_FULL_SPEC:
+      return {
+        description:
+          'Use the full GitMoji specification instead of the short OCO_EMOJI list, same as the --fgm flag',
+        values: ['true', 'false']
+      };
+    case CONFIG_KEYS.OCO_TICKET_FROM_BRANCH:
+      return {
+        description:
+          'Reference the ticket ID found in the branch name in the commit message, e.g. a "Refs: FOO-1234" footer on feat/foo-1234-button',
         values: ['true', 'false']
       };
     case CONFIG_KEYS.OCO_WHY:
@@ -1399,7 +1497,7 @@ export const configCommand = command(
   async (argv) => {
     try {
       const { mode, keyValues } = argv._;
-      intro(`COMMAND: config ${mode} ${keyValues}`);
+      intro(`COMMAND: config ${mode}`);
 
       if (mode === CONFIG_MODES.describe) {
         if (!keyValues || keyValues.length === 0) {
@@ -1423,7 +1521,10 @@ export const configCommand = command(
           throw new Error('No config keys specified for set mode');
         }
         await setConfig(
-          keyValues.map((keyValue) => keyValue.split('=') as [string, string])
+          // Split on the first "=" only, because a value can contain more.
+          keyValues.map(
+            (keyValue) => keyValue.split(/=(.*)/s) as [string, string]
+          )
         );
       } else {
         throw new Error(

@@ -29,9 +29,11 @@ const DEFAULT_TEST_ENV = {
   )
 };
 const COMPLETED_MIGRATIONS = [
+  '03_replace_removed_providers',
   '00_use_single_api_key_and_url',
   '01_remove_obsolete_config_keys_from_global_file',
-  '02_set_missing_default_values'
+  '02_set_missing_default_values',
+  '04_replace_default_openai_model'
 ];
 
 type ProcessOptions = {
@@ -200,10 +202,10 @@ export const prepareRepo = async (
     options.stage === true
       ? Object.keys(files)
       : Array.isArray(options.stage)
-      ? options.stage
-      : options.commitMessage
-      ? Object.keys(files)
-      : [];
+        ? options.stage
+        : options.commitMessage
+          ? Object.keys(files)
+          : [];
 
   if (stageFiles.length > 0) {
     await runGit(['add', ...stageFiles], gitDir);
@@ -258,8 +260,15 @@ export const seedModelCache = async (
     modelCachePath,
     JSON.stringify(
       {
+        version: 2,
         timestamp: Date.now(),
-        models
+        // '' is the default base URL of a provider.
+        models: Object.fromEntries(
+          Object.entries(models).map(([provider, list]) => [
+            provider,
+            { '': list }
+          ])
+        )
       },
       null,
       2

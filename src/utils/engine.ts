@@ -12,14 +12,29 @@ import { TestAi, TestMockType } from '../engine/testAi';
 import { GroqEngine } from '../engine/groq';
 import { MLXEngine } from '../engine/mlx';
 import { DeepseekEngine } from '../engine/deepseek';
-import { AimlApiEngine } from '../engine/aimlapi';
+import { MiniMaxEngine } from '../engine/minimax';
 import { OpenRouterEngine } from '../engine/openrouter';
-import { OrcaRouterEngine } from '../engine/orcarouter';
 import { parseCustomHeaders } from './customHeaders';
+import { ApiKeyMissingError } from './errors';
+import { getProviderConfigRequirement, getProviderError } from './provider';
 import { resolveProxy } from './proxy';
 
 export function getEngine(config = getConfig()): AiEngine {
-  const provider = config.OCO_AI_PROVIDER;
+  const provider = config.OCO_AI_PROVIDER || OCO_AI_PROVIDER_ENUM.OPENAI;
+
+  // Without this check the OpenAI fallback below would send the diff and the
+  // key of another service to api.openai.com.
+  const providerError = getProviderError(provider);
+  if (providerError) throw new Error(providerError);
+
+  // Without a key, the provider SDKs send a key from their own environment
+  // variables, also to a custom OCO_API_URL.
+  if (
+    getProviderConfigRequirement(provider) === 'apiKey' &&
+    !String(config.OCO_API_KEY ?? '').trim()
+  ) {
+    throw new ApiKeyMissingError(provider);
+  }
 
   const customHeaders = parseCustomHeaders(config.OCO_API_CUSTOM_HEADERS);
   const resolvedProxy = resolveProxy(config.OCO_PROXY);
@@ -73,14 +88,11 @@ export function getEngine(config = getConfig()): AiEngine {
     case OCO_AI_PROVIDER_ENUM.DEEPSEEK:
       return new DeepseekEngine(DEFAULT_CONFIG);
 
-    case OCO_AI_PROVIDER_ENUM.AIMLAPI:
-      return new AimlApiEngine(DEFAULT_CONFIG);
+    case OCO_AI_PROVIDER_ENUM.MINIMAX:
+      return new MiniMaxEngine(DEFAULT_CONFIG);
 
     case OCO_AI_PROVIDER_ENUM.OPENROUTER:
       return new OpenRouterEngine(DEFAULT_CONFIG);
-
-    case OCO_AI_PROVIDER_ENUM.ORCAROUTER:
-      return new OrcaRouterEngine(DEFAULT_CONFIG);
 
     default:
       return new OpenAiEngine(DEFAULT_CONFIG);

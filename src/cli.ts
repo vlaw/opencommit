@@ -1,14 +1,20 @@
 #!/usr/bin/env node
 
+import { outro } from '@clack/prompts';
+import chalk from 'chalk';
 import { cli } from 'cleye';
 
-import packageJSON from '../package.json';
+import packageJSON from '../package.json' with { type: 'json' };
 import { commit } from './commands/commit';
 import { commitlintConfigCommand } from './commands/commitlint';
-import { configCommand, getConfig } from './commands/config';
+import {
+  configCommand,
+  getConfig,
+  restrictGlobalConfigAccess
+} from './commands/config';
 import { hookCommand, isHookCalled } from './commands/githook.js';
 import { prepareCommitMessageHook } from './commands/prepare-commit-msg-hook';
-import { resolveProxy, setupProxy } from './utils/proxy';
+import { setupProxy } from './utils/proxy';
 import {
   setupCommand,
   isFirstRun,
@@ -17,14 +23,28 @@ import {
 } from './commands/setup';
 import { modelsCommand } from './commands/models';
 import { checkIsLatestVersion } from './utils/checkIsLatestVersion';
+import { getGitErrorOutput } from './utils/git';
+import {
+  getProviderConfigRequirement,
+  getProviderError
+} from './utils/provider';
 import { runMigrations } from './migrations/_run.js';
-import { stripOcoFlags } from './utils/stripOcoFlags';
+import { hideGitValues, stripOcoFlags } from './utils/stripOcoFlags';
 
+restrictGlobalConfigAccess();
 const config = getConfig();
-setupProxy(resolveProxy(config.OCO_PROXY));
+setupProxy(config.OCO_PROXY);
 
 const rawArgv = process.argv.slice(2);
 const extraArgs = stripOcoFlags(rawArgv);
+
+const isSetupRequired = () => {
+  const { OCO_AI_PROVIDER, OCO_API_KEY } = getConfig();
+  const isApiKeyMissing =
+    getProviderConfigRequirement(OCO_AI_PROVIDER) === 'apiKey' && !OCO_API_KEY;
+
+  return isApiKeyMissing || isFirstRun();
+};
 
 cli(
   {
@@ -65,8 +85,26 @@ cli(
       return;
     }
 
+    // Migrations replace a removed provider only in the global config. Without
+    // it, getConfig returns the provider of the shell.
+    const providerError = getProviderError(
+      getConfig({ globalPath: '' }).OCO_AI_PROVIDER
+    );
+    if (providerError) {
+      outro(`${chalk.red('✖')} ${providerError}`);
+      process.exit(1);
+    }
+
     await runMigrations();
     await checkIsLatestVersion();
+
+    // `--yes` never prompts, so it cannot run the setup
+    if (flags.yes && isSetupRequired()) {
+      outro(
+        `${chalk.red('✖')} OpenCommit is not configured. Run \`oco setup\` before \`oco --yes\``
+      );
+      process.exit(1);
+    }
 
     // Check for first run and trigger setup wizard
     if (isFirstRun()) {
@@ -82,7 +120,12 @@ cli(
       process.exit(1);
     }
 
-    commit(extraArgs, flags.context, false, flags.fgm, flags.yes);
+    try {
+      await commit(extraArgs, flags.context, false, flags.fgm, flags.yes);
+    } catch (error) {
+      outro(`${chalk.red('✖')} ${getGitErrorOutput(error)}`);
+      process.exit(1);
+    }
   },
-  rawArgv
+  hideGitValues(rawArgv)
 );

@@ -1,5 +1,10 @@
 import { OpenAI } from 'openai';
-import { getConfig } from '../../src/commands/config';
+import {
+  DEFAULT_CONFIG,
+  getConfig,
+  OCO_AI_PROVIDER_ENUM
+} from '../../src/commands/config';
+import { GroqEngine } from '../../src/engine/groq';
 import { OpenAiEngine } from '../../src/engine/openAi';
 import { getEngine } from '../../src/utils/engine';
 import { prepareFile } from './utils';
@@ -16,6 +21,71 @@ describe('OpenAiEngine', () => {
     { role: 'system', content: 'system message' },
     { role: 'user', content: 'diff --git a/file b/file' }
   ];
+
+  it('uses the configured key with the OpenAI organization and project of the environment', () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OPENAI_API_KEY: 'test-ambient-openai-key',
+      OPENAI_ORG_ID: 'test-openai-org',
+      OPENAI_PROJECT_ID: 'test-openai-project'
+    });
+
+    try {
+      const engine = getEngine({
+        ...DEFAULT_CONFIG,
+        OCO_API_KEY: 'test-configured-key'
+      }) as OpenAiEngine;
+
+      expect(engine.client.apiKey).toBe('test-configured-key');
+      expect(engine.client.organization).toBe('test-openai-org');
+      expect(engine.client.project).toBe('test-openai-project');
+    } finally {
+      env.restore();
+    }
+  });
+
+  describe.each([
+    OCO_AI_PROVIDER_ENUM.DEEPSEEK,
+    OCO_AI_PROVIDER_ENUM.GROQ,
+    OCO_AI_PROVIDER_ENUM.MINIMAX
+  ])('with the OpenAI-compatible %s provider', (provider) => {
+    let env: jest.ReplaceProperty<NodeJS.ProcessEnv>;
+
+    beforeEach(() => {
+      env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        OPENAI_API_KEY: 'test-ambient-openai-key',
+        OPENAI_ORG_ID: 'test-openai-org',
+        OPENAI_PROJECT_ID: 'test-openai-project'
+      });
+    });
+
+    afterEach(() => {
+      env.restore();
+    });
+
+    it('requires its own key instead of OPENAI_API_KEY', () => {
+      expect(() =>
+        getEngine({
+          ...DEFAULT_CONFIG,
+          OCO_AI_PROVIDER: provider,
+          OCO_API_KEY: undefined
+        })
+      ).toThrow(new RegExp(provider, 'i'));
+    });
+
+    it('does not send the OpenAI organization and project', () => {
+      const engine = getEngine({
+        ...DEFAULT_CONFIG,
+        OCO_AI_PROVIDER: provider,
+        OCO_API_KEY: `test-${provider}-key`
+      }) as OpenAiEngine;
+
+      expect(engine.client.apiKey).toBe(`test-${provider}-key`);
+      expect(engine.client.organization).toBeNull();
+      expect(engine.client.project).toBeNull();
+    });
+  });
 
   it('uses max_completion_tokens for reasoning models', async () => {
     const engine = new OpenAiEngine({
@@ -72,6 +142,53 @@ describe('OpenAiEngine', () => {
       })
     );
   });
+
+  it.each([
+    {
+      model: 'gpt-6-luna',
+      isReasoning: undefined,
+      expected: { max_completion_tokens: 256, reasoning_effort: 'none' }
+    },
+    {
+      model: 'gpt-6-luna',
+      isReasoning: false,
+      expected: { max_completion_tokens: 256, reasoning_effort: 'none' }
+    },
+    {
+      model: 'gpt-6-luna',
+      isReasoning: true,
+      expected: { max_completion_tokens: 1024 }
+    },
+    {
+      model: 'gpt-6.1-terra',
+      isReasoning: undefined,
+      expected: { max_completion_tokens: 256, reasoning_effort: 'none' }
+    },
+    {
+      model: 'gpt-6.1-sol',
+      isReasoning: undefined,
+      expected: { max_completion_tokens: 1024 }
+    },
+    {
+      model: 'gpt-5.6-sol',
+      isReasoning: undefined,
+      expected: { max_completion_tokens: 1024 }
+    }
+  ])(
+    'sends only supported params to $model with isReasoning=$isReasoning',
+    async ({ model, isReasoning, expected }) => {
+      const engine = new OpenAiEngine({ ...baseConfig, model, isReasoning });
+      const create = jest
+        .spyOn(engine.client.chat.completions, 'create')
+        .mockResolvedValue({
+          choices: [{ message: { content: 'feat(openai): current model' } }]
+        } as any);
+
+      await engine.generateCommitMessage(messages);
+
+      expect(create).toHaveBeenCalledWith({ model, messages, ...expected });
+    }
+  );
 
   it('forces standard params when isReasoning is explicitly false', async () => {
     const engine = new OpenAiEngine({
@@ -132,6 +249,33 @@ describe('OpenAiEngine', () => {
       expect.objectContaining({
         model: 'gpt-4',
         max_completion_tokens: 1024
+      })
+    );
+  });
+
+  it('uses max_completion_tokens for Groq gpt-oss reasoning models', async () => {
+    const engine = new GroqEngine({
+      ...baseConfig,
+      model: 'openai/gpt-oss-120b'
+    });
+
+    const create = jest
+      .spyOn(engine.client.chat.completions, 'create')
+      .mockResolvedValue({
+        choices: [{ message: { content: 'feat(groq): reasoning path' } }]
+      } as any);
+
+    await engine.generateCommitMessage(messages);
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'openai/gpt-oss-120b',
+        max_completion_tokens: 1024
+      })
+    );
+    expect(create).toHaveBeenCalledWith(
+      expect.not.objectContaining({
+        max_tokens: expect.anything()
       })
     );
   });
