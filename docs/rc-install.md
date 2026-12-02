@@ -52,9 +52,16 @@ oco --version
 
 ## Release the RC
 
-Tag the release commit, push the tag, and keep the RC version in `package.json` so the local install reports the RC version.
+Set the RC version and tag it in one step. The `version` lifecycle script in
+`package.json` builds the bundle and stages `out/cli.cjs` before npm creates the
+commit and the annotated tag.
 
 ```sh
-git tag -a v<version> -m "<version>"
-git push origin v<version>
+npm version <version> -m "chore(release): bump version to %s"
+git push origin release --follow-tags
 ```
+
+`npm version` refuses a dirty working tree, so commit the source changes first.
+Keep the RC version in `package.json` so the local install reports the RC
+version. Use an annotated tag: a lightweight tag does not record the release
+metadata.

@@ -52,7 +52,9 @@ beforeAll(async () => {
     '--pack-destination',
     tempDir
   ]);
-  const [{ filename }] = JSON.parse(stdout);
+  // npm 11 and later print an object keyed by package name; npm 10 prints an array.
+  const packed = JSON.parse(stdout);
+  const [{ filename }] = Array.isArray(packed) ? packed : Object.values(packed);
   await execFileAsync('tar', [
     '-xzf',
     path.join(tempDir, filename),

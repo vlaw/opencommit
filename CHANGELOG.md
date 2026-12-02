@@ -5,9 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.1-rc.1] - 2026-12-02
+
+Pre-release of 4.0.1, containing upstream v4.0.0 plus the fork fix below. RC stage; install the local tarball as described in [docs/rc-install.md](docs/rc-install.md).
+
+### Added
+
+- feat: expose `generateCommitMessage` as a library API with bundled type declarations
+- feat: add MiniMax as an AI provider
+- feat(config): add `OCO_TICKET_FROM_BRANCH`, `OCO_EMOJI_FULL_SPEC` and `OCO_HOOK_AUTO_UNCOMMENT`
+- feat(version): cache the version check and add a timeout
+
+### Changed
+
+- fix!: `oco --yes` never prompts, never stages files and never pushes. A missing requirement prints an error and exits with code 1.
+- fix!: make the commit flow, the Git hook and large diffs reliable; each request of a large diff contains the changed lines only
+- build: build the bundle during `npm version` and push the branch and the tag in one atomic push
+- feat(models): replace the retired default models; a saved `gpt-4o-mini` now uses the default API URL
+- fix: keep settings on upgrade and fix provider, config and proxy bugs
+- fix(hook): preserve existing hooks and run `prepare-commit-msg` without node in `PATH`
+- fix(deepseek): keep the DeepSeek endpoint when `OCO_API_URL` is unset
+- fix(engine): never send OpenAI environment credentials to DeepSeek or Groq
+- fix(flowise): send requests to the chatflow prediction URL
+- fix(commit): report a missing Git repository before reading changes
+- fix(git): exclude only lock files from the diff by their name
+
+### Removed
+
+- chore!: remove the OpenAI-compatible gateway providers `aimlapi`, `orcarouter`, `cheaperinference`, `requesty`, `atlascloud`, `uberllm`, `trustedrouter` and `aigrow`. Use `OCO_AI_PROVIDER=openai` with `OCO_API_URL`; migration 03 rewrites an existing config.
+- chore: remove the GitHub Action entry point and its dependencies
+- chore(deps): remove `inquirer`, `crypto`, `punycode` and `@octokit/*`; declare `undici`
+
+### Fixed
+
+- fix(i18n): use ASCII colon and space in the zh_CN and zh_TW commit examples. Upstream still ships the fullwidth form, which produces non-conforming commit headers.
+
+[4.0.1-rc.1]: https://github.com/vlaw/opencommit/compare/v3.3.12-rc.1...HEAD
+
 ## [3.3.12-rc.1] - 2026-10-25
 
-Pre-release of 3.3.12, containing upstream v3.3.11 plus the fixes below. RC stage; install via `npm install opencommit@next`.
+Pre-release of 3.3.12, containing upstream v3.3.11 plus the fixes below. RC stage; install the local tarball as described in [docs/rc-install.md](docs/rc-install.md).
 
 ### Added
 
@@ -38,7 +75,7 @@ Pre-release of 3.3.12, containing upstream v3.3.11 plus the fixes below. RC stag
 
 ## [3.3.11-rc.1] - 2026-08-20
 
-Pre-release of 3.3.11, containing upstream v3.3.10 plus the fixes below. RC stage; install via `npm install opencommit@next`.
+Pre-release of 3.3.11, containing upstream v3.3.10 plus the fixes below. RC stage; install the local tarball as described in [docs/rc-install.md](docs/rc-install.md).
 
 ### Changed
 
@@ -59,7 +96,7 @@ Pre-release of 3.3.11, containing upstream v3.3.10 plus the fixes below. RC stag
 
 ## [3.3.10-rc.1] - 2026-07-07
 
-Pre-release of 3.3.10. RC stage; install via `npm install opencommit@next`.
+Pre-release of 3.3.10. RC stage; install the local tarball as described in [docs/rc-install.md](docs/rc-install.md).
 
 ### Fixed
 
